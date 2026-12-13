@@ -157,3 +157,31 @@ func (s *Store) BindIdentity(id string, migrate bool) error {
 	}
 	return nil
 }
+
+// Reserved is an early diagnostic only. Reserve must still arbitrate callers
+// atomically immediately before dispatch.
+func (s *Store) Reserved(service, id string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return false, ErrClosed
+	}
+	key := sha256.Sum256([]byte(service + "\x00" + id))
+	var found bool
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(requests)
+		if b == nil {
+			return nil
+		}
+		v := b.Get(key[:])
+		if v == nil {
+			return nil
+		}
+		if len(v) != 8 {
+			return errors.New("invalid reservation timestamp")
+		}
+		found = int64(binary.BigEndian.Uint64(v)) > time.Now().UnixMilli()
+		return nil
+	})
+	return found, err
+}

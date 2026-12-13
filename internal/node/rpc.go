@@ -13,6 +13,17 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 )
 
+// A peer can return either an application response or a daemon fault.
+// Application-defined error codes never select HTTP status.
+type rpcReply struct {
+	model.CallResponse
+	Fault *model.Error `json:"fault,omitempty"`
+}
+
+func conflict() *model.Error {
+	return &model.Error{Code: "conflict", Message: "request ID already used; check the original outcome", OutcomeUnknown: true}
+}
+
 func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallResponse, error) {
 	response := model.CallResponse{RequestID: req.RequestID}
 	if err := validateCall(req); err != nil {
@@ -35,6 +46,15 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 	defer cancel()
 	stop := context.AfterFunc(n.ctx, cancel)
 	defer stop()
+	if explicitID {
+		known, err := n.store.Reserved(req.Service, req.RequestID)
+		if err != nil {
+			return response, model.Err("unavailable", "request history unavailable")
+		}
+		if known {
+			return response, conflict()
+		}
+	}
 	// Reserve here, at the originating daemon, so provider changes and
 	// loss of the client connection cannot cause a second dispatch.
 	reserve := func() error {
@@ -44,7 +64,7 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 		err := n.store.Reserve(ctx, req.Service, req.RequestID)
 		switch {
 		case errors.Is(err, store.ErrDuplicate):
-			return &model.Error{Code: "conflict", Message: "request ID already used; check the original outcome", OutcomeUnknown: true}
+			return conflict()
 		case errors.Is(err, store.ErrJournalFull):
 			return model.Err("busy", "request history full")
 		case err != nil:
@@ -85,19 +105,30 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 			_ = s.Reset()
 			return response, err
 		}
+		// Leave a small response budget for returning a provider timeout.
+		remaining := time.Until(d)
+		req.TimeoutMS = max(1, (remaining - min(remaining/10, 30*time.Millisecond)).Milliseconds())
 		unbind := bindStream(ctx, s)
 		// From this point the peer may have received/started the request. No retry.
+		var reply rpcReply
 		err = writeFrame(s, req, n.cfg.Limits.MaxJSONBytes)
 		if err == nil {
-			response = model.CallResponse{}
-			err = readFrame(s, &response, n.cfg.Limits.MaxJSONBytes)
+			err = readFrame(s, &reply, n.cfg.Limits.MaxJSONBytes)
 		}
 		unbind()
 		_ = s.Close()
 		if err != nil {
-			return model.CallResponse{RequestID: req.RequestID}, timeoutError(ctx.Err(), true)
+			cause := ctx.Err()
+			if cause == nil && !time.Now().Before(d) {
+				cause = context.DeadlineExceeded
+			}
+			return model.CallResponse{RequestID: req.RequestID}, timeoutError(cause, true)
 		}
-		if response.RequestID != req.RequestID || (len(response.Result) == 0) == (response.Error == nil) {
+		response = reply.CallResponse
+		if reply.Fault != nil && response.RequestID == req.RequestID && len(response.Result) == 0 && response.Error == nil {
+			return response, reply.Fault
+		}
+		if reply.Fault != nil || response.RequestID != req.RequestID || (len(response.Result) == 0) == (response.Error == nil) {
 			return model.CallResponse{RequestID: req.RequestID}, &model.Error{Code: "outcome_unknown", Message: "invalid peer response; execution may have occurred", OutcomeUnknown: true}
 		}
 		return response, nil
@@ -130,28 +161,30 @@ func (n *Node) handleRPC(s network.Stream) {
 		return
 	}
 	if err := validateCall(req); err != nil {
-		_ = writeFrame(s, model.CallResponse{RequestID: req.RequestID, Error: model.Err("invalid", "invalid request")}, n.cfg.Limits.MaxJSONBytes)
+		_ = writeFrame(s, rpcReply{CallResponse: model.CallResponse{RequestID: req.RequestID}, Fault: model.Err("invalid", "invalid request")}, n.cfg.Limits.MaxJSONBytes)
 		return
 	}
 	ctx, cancel := n.bounded(n.ctx, req.TimeoutMS)
 	defer cancel()
-	stop := bindStream(ctx, s)
+	// startInbound already bounds stream I/O. Keep the stream writable for a timeout reply.
+	stop := bindStream(n.ctx, s)
 	defer stop()
 	// The caller keeps its write side open. EOF/reset/extra bytes cancel work.
 	go func() { var b [1]byte; _, _ = s.Read(b[:]); cancel() }()
 	start := time.Now()
 	resp, err := n.invoke(ctx, s.Conn().RemotePeer().String(), req)
+	reply := rpcReply{CallResponse: resp}
 	if err != nil {
 		var typed *model.Error
 		if errors.As(err, &typed) {
-			resp.Error = typed
+			reply.Fault = typed
 		} else {
-			resp.Error = model.Err("internal", "handler failed")
+			reply.Fault = &model.Error{Code: "internal", Message: "handler failed", OutcomeUnknown: true}
 		}
-		resp.Result = nil
+		reply.CallResponse = model.CallResponse{RequestID: req.RequestID}
 	}
 	n.log.Info("rpc finished", "peer", s.Conn().RemotePeer().String(), "request_id", req.RequestID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil && resp.Error == nil)
-	if err := writeFrame(s, resp, n.cfg.Limits.MaxJSONBytes); err != nil {
+	if err := writeFrame(s, reply, n.cfg.Limits.MaxJSONBytes); err != nil {
 		_ = s.Reset()
 	}
 }

@@ -124,7 +124,7 @@ application error 応答:
 ```
 
 `result` と `error` はどちらか一方です。handler の application error と API/transport error
-は同じものではありません。後者は非2xxと下記 error envelope になります。
+は同じものではありません。RPC のノード間通信は `/mediatrix/rpc/3.0.0` 専用です。両端を同時に更新してください。旧版への自動再送はしません。ハンドラーの HTTP 非 200 は 502、期限超過は応答可能なら 504 です。後者は非2xxと下記 error envelope になります。
 
 ### File upload、ACL、fetch、download
 
@@ -175,7 +175,7 @@ remote fetch を暗黙には開始しません。
 - client 切断、deadline、peer stream reset は処理 cancel を伝播させます。ただし handler がすでに外部へ与えた副作用は取り消せません
 - 更新操作では、アプリで新しい UUID 等を生成して送信前に保持し、再試行には必ず同じ `request_id` を使います。1〜128 バイトで NUL・CR・LF は不可。ログに出るので秘密を含めないでください。省略または空文字の場合は相関用 ID が自動生成され、重複防止の対象外です
 - 明示 ID は送信直前に呼び出し元のデータ領域へ記録します。同じサービス名と ID はアプリ、メソッド、引数にかかわらず 24 時間共有されます。同時呼び出しでも実行は最大 1 回です。送信前の障害では一度も実行されない場合があります
-- 同じ操作の再送は送信直前の検査で HTTP 409 `conflict`、`outcome_unknown: true` になります。元の結果は保存しません。提供先を発見できない場合は先に 404 等が返ります。応答を失ったら新しい ID を振り直さず、業務側で結果を確認してください
+- 同じ操作の再送は送信直前の検査で HTTP 409 `conflict`、`outcome_unknown: true` になります。元の結果は保存しません。既存の予約は提供先の探索前にも検査します。提供元が停止しても既知の ID は 409 です。応答を失ったら新しい ID を振り直さず、業務側で結果を確認してください
 - 送信開始後の RPC failure は provider を切り替えて自動再試行しません。`outcome_unknown: true`、または CLI の「outcome unknown」は成功/失敗が未確定であることを示します
 - mutation の安全な再試行が必要なら、handler 側で request ID と request 内容を検証する永続的な重複排除・結果保存を実装してください
 

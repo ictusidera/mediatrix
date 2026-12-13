@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -71,10 +72,19 @@ func (n *Node) invoke(ctx context.Context, caller string, req model.CallRequest)
 	hreq.Header.Set("Content-Type", "application/json")
 	hresp, err := n.handler.Do(hreq)
 	if err != nil {
+		if ctx.Err() != nil {
+			return response, timeoutError(ctx.Err(), true)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return response, timeoutError(context.DeadlineExceeded, true)
+		}
 		return response, &model.Error{Code: "handler_failed", Message: "handler request failed or canceled", OutcomeUnknown: true}
 	}
 	defer hresp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(hresp.Body, n.cfg.Limits.MaxJSONBytes+1))
+	if ctx.Err() != nil {
+		return response, timeoutError(ctx.Err(), true)
+	}
 	if err != nil || int64(len(b)) > n.cfg.Limits.MaxJSONBytes {
 		return response, &model.Error{Code: "handler_failed", Message: "invalid or excessive handler response", OutcomeUnknown: true}
 	}

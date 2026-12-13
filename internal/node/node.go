@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	rpcProtocol   protocol.ID = "/mediatrix/rpc/2.0.0"
+	rpcProtocol   protocol.ID = "/mediatrix/rpc/3.0.0"
 	fileProtocol  protocol.ID = "/mediatrix/file/2.0.0"
 	probeProtocol protocol.ID = "/mediatrix/probe/2.0.0"
 )

@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const Version = "0.3.0-dev"
+const Version = "0.4.0-dev"
 
 var servicePattern = regexp.MustCompile(`^service:[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)

@@ -82,7 +82,7 @@ func New(addr, token string, backend Backend, maxJSON, maxFile int64, maxConcurr
 	s.http = &http.Server{
 		Addr: addr, Handler: s.Handler(),
 		ReadHeaderTimeout: min(timeout, 5*time.Second),
-		ReadTimeout:       timeout, WriteTimeout: timeout, IdleTimeout: timeout,
+		ReadTimeout:       timeout, WriteTimeout: timeout + time.Second, IdleTimeout: timeout,
 		MaxHeaderBytes: 16 << 10,
 		// Request data and credentials must not appear in server diagnostics.
 		ErrorLog: log.New(io.Discard, "", 0),

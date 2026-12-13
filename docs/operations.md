@@ -108,7 +108,7 @@ data directory は専用 account のローカル disk に置き、NFS/共有デ�
 - 不正registry、失われたblob、symlink、破損contentは fail closed。勝手に空registryを作りません
 - 起動時に一時 upload / registry を掃除します。未参照のハッシュ名の本体は保全して起動を拒否します。台帳と本体の世代を照合し、停止中に全体を退避してから復旧してください
 - backupはdaemon停止後にdata_dir全体を取得します。identity.keyを失うとpeer IDが変わり、相手allowlist/ACLの更新が必要です
-- storeを空にする/容量整理は、この版ではdaemon停止・backup取得の上で別の専用data_dirへ明示移行してください。registryを手編集してオンライン削除しないでください
+- 停止後に `mediatrixd --config node.json --prune-cache` を実行すると、この版が取得した非共有キャッシュだけを削除します。取得元から再入手できることを事前に確認してください。正本、共有履歴のあるファイル、旧版由来のファイルは残します。正本も含めて store を空にする場合は、この版ではdaemon停止・backup取得の上で別の専用data_dirへ明示移行してください。registryを手編集してオンライン削除しないでください
 - POSIXではfile flushとrename、directory flushを使用します。Windowsはportable Goでdirectory flushができないため、power-loss durabilityはfilesystemに依存します
 
 ## 既知の設計制約

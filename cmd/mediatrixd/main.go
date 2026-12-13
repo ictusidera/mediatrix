@@ -38,7 +38,7 @@ func serve(ctx context.Context, args []string, out io.Writer, logger *slog.Logge
 	tokenFile := fs.String("token-file", "", "private API token file (otherwise MEDIATRIX_API_TOKEN)")
 	logPath := fs.String("log-file", "", "append JSON logs to a private file instead of stderr")
 	mode := ""
-	for _, name := range []string{"init", "migrate", "check"} {
+	for _, name := range []string{"init", "migrate", "check", "prune-cache"} {
 		fs.BoolFunc(name, "offline store "+name, func(value string) error {
 			if mode != "" || value != "true" {
 				return errors.New("select one maintenance operation")

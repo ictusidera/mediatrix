@@ -69,13 +69,19 @@ type AccessRequest struct {
 	AllowedPeers []string `json:"allowed_peers"`
 }
 type NodeInfo struct {
-	Version        string   `json:"version"`
-	PeerID         string   `json:"peer_id"`
-	Addrs          []string `json:"addrs"`
-	ConnectedPeers int      `json:"connected_peers"`
-	Services       int      `json:"services"`
-	Files          int      `json:"files"`
-	Network        string   `json:"network"`
+	Discovery        string   `json:"discovery"`
+	StoreBytes       int64    `json:"store_bytes"`
+	CacheBytes       int64    `json:"cache_bytes"`
+	StoreLimit       int64    `json:"store_limit"`
+	Reservations     uint64   `json:"reservations"`
+	ReservationLimit uint64   `json:"reservation_limit"`
+	Version          string   `json:"version"`
+	PeerID           string   `json:"peer_id"`
+	Addrs            []string `json:"addrs"`
+	ConnectedPeers   int      `json:"connected_peers"`
+	Services         int      `json:"services"`
+	Files            int      `json:"files"`
+	Network          string   `json:"network"`
 }
 
 // HandlerRequest is sent only to an operator-registered loopback HTTP service.

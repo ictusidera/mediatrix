@@ -29,6 +29,8 @@ owner-only に制限してください。Go の file mode は Windows DACL を�
 を設定して再起動します。Peer ID は `node` が出力する canonical form を使用します。
 `network` は全参加 node で一致させます。`data_dir` の相対 path は config file 所在地が基準です。
 
+管理用 `GET /v1/node` は discovery、store_bytes（登録サイズ合計）、cache_bytes（そのうち整理対象）、store_limit、reservations（未掃除の期限切れを含む予約件数）、reservation_limit も返します。ディスク使用量には一時領域、DB、ログ等を別に加算してください。
+
 ## アプリの権限
 
 管理トークンは全操作が可能です。アプリには `applications` に設定した個別のトークンを渡します。各項目の例は [導入手順](install.md) にあります。全トークンは異なる値にし、設定変更時は再起動します。

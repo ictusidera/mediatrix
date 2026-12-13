@@ -29,7 +29,7 @@ func Maintenance(ctx context.Context, c config.Config, mode string) (_ peer.ID, 
 			return "", errors.New("initialization requires an empty data_dir")
 		}
 		s, err = store.Open(c.DataDir, l.MaxFileBytes, l.MaxStoreBytes)
-	case "migrate", "check":
+	case "migrate", "check", "prune-cache":
 		s, err = store.Existing(c.DataDir, l.MaxFileBytes, l.MaxStoreBytes, mode == "check")
 	default:
 		return "", errors.New("unknown maintenance operation")
@@ -45,6 +45,12 @@ func Maintenance(ctx context.Context, c config.Config, mode string) (_ peer.ID, 
 	id, err := peer.IDFromPrivateKey(key)
 	if err != nil {
 		return "", err
+	}
+	if mode == "prune-cache" {
+		if err = s.BindIdentity(id.String(), false); err != nil {
+			return "", err
+		}
+		return id, s.PruneCache(ctx)
 	}
 	for _, info := range s.Files() {
 		f, _, e := s.OpenFile(ctx, info.Key)

@@ -134,10 +134,17 @@ def verify(root, stack):
     assert b.api("POST", "/call", rpc, b.app)["result"] == 42
     b.api("POST", "/fetch", {"key": key}, b.app)
     assert b.api("GET", "/files/" + key.split(":")[-1], token=b.app) == payload
+    usage = b.api("GET", "/node")
+    assert usage["cache_bytes"] == usage["store_bytes"] == len(payload)
+    assert usage["reservations"] >= 2 and usage["discovery"] == "static"
     stop(a.proc)
     assert b.api("POST", "/call", rpc, b.app, 409)["error"]["outcome_unknown"]
     stop(b.proc)
+    for node in (a, b):
+        subprocess.run([DAEMON, "--config", node.root / "node.json", "--prune-cache"], check=True, timeout=20)
     data = b.root / "data"
+    assert not (data / "blobs" / key.split(":")[-1]).exists()
+    assert (a.root / "data" / "blobs" / key.split(":")[-1]).read_bytes() == payload
     journal = data / "requests.db"
     journal.rename(data / "saved.db")
     failed = subprocess.run([DAEMON, "--config", b.root / "node.json"], timeout=10,

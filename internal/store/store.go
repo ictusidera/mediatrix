@@ -182,6 +182,13 @@ func open(dir string, maxFile, maxStore int64, inspect bool) (_ *Store, err erro
 			s.files[info.Key] = copyFile(info)
 			s.total += info.Size
 			blob, e := openRegular(s.blobPath(info.Key))
+			// A stopped cache prune can leave stale registry entries.
+			// Never apply this recovery rule to originals or shared content.
+			if info.Cache && errors.Is(e, os.ErrNotExist) && !inspect {
+				delete(s.files, info.Key)
+				s.total -= info.Size
+				continue
+			}
 			if e != nil {
 				return nil, fmt.Errorf("registry blob %s: %w", info.Key, e)
 			}
@@ -190,7 +197,7 @@ func open(dir string, maxFile, maxStore int64, inspect bool) (_ *Store, err erro
 			if e != nil {
 				return nil, e
 			}
-			if stat.Size() != info.Size {
+			if stat.Size() != info.Size && (inspect || !info.Cache || stat.Size() > info.Size) {
 				return nil, fmt.Errorf("%w: size of %s", ErrCorrupt, info.Key)
 			}
 		}

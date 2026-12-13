@@ -228,7 +228,12 @@ func (n *Node) Info() model.NodeInfo {
 		addrs = append(addrs, a.String()+"/p2p/"+n.host.ID().String())
 	}
 	sort.Strings(addrs)
-	return model.NodeInfo{Version: model.Version, PeerID: n.host.ID().String(), Addrs: addrs, ConnectedPeers: len(n.host.Network().Peers()), Services: len(n.store.Services()), Files: len(n.store.Files()), Network: n.cfg.Network}
+	info := model.NodeInfo{Version: model.Version, PeerID: n.host.ID().String(), Addrs: addrs, ConnectedPeers: len(n.host.Network().Peers()), Network: n.cfg.Network, Discovery: "static"}
+	if n.dht != nil {
+		info.Discovery = "dht"
+	}
+	n.store.Usage(&info)
+	return info
 }
 func (n *Node) Services() []model.Service { return n.store.Services() }
 func (n *Node) RegisterService(ctx context.Context, s model.Service) error {

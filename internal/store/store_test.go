@@ -654,3 +654,45 @@ func TestVerificationHonorsCancellation(t *testing.T) {
 		t.Fatalf("canceled verification: %v", err)
 	}
 }
+
+func TestOnlyDisposableCachesArePruned(t *testing.T) {
+	s := newStore(t, 100, 100)
+	cache := func(content string) model.FileInfo {
+		key := model.FileKey(fmt.Sprintf("%x", sha256.Sum256([]byte(content))))
+		info, err := s.Put(t.Context(), strings.NewReader(content), key)
+		if err != nil || !info.Cache {
+			t.Fatal(info, err)
+		}
+		return info
+	}
+	shared := cache("shared")
+	if err := s.SetFileAccess(shared.Key, []string{"peer"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetFileAccess(shared.Key, nil); err != nil {
+		t.Fatal(err)
+	}
+	cache("upload")
+	if put(t, s, "upload").Cache {
+		t.Fatal("not promoted")
+	}
+	missing := cache("gone")
+	cache("temporary")
+	s.Close()
+	if err := os.Remove(s.blobPath(missing.Key)); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(s.dir, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	if err = again.PruneCache(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var info model.NodeInfo
+	again.Usage(&info)
+	if info.CacheBytes != 0 || info.StoreBytes != 12 || info.Files != 2 {
+		t.Fatal(info)
+	}
+}

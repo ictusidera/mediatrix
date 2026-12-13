@@ -4,6 +4,7 @@
   "network": "my-private-network",
   "listen": ["/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"],
   "allowed_peers": [],
+  "applications": [],
   "bootstrap": [],
   "relays": [],
   "relay_service": false,

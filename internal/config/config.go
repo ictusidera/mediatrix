@@ -11,11 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/ictusidera/mediatrix/internal/model"
+	"github.com/ictusidera/mediatrix/internal/platform"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
@@ -29,16 +30,25 @@ const (
 // Config contains no public discovery defaults. An empty AllowedPeers list is
 // local-only: the node must reject all inbound and outbound remote peers.
 type Config struct {
-	DataDir      string   `json:"data_dir"`
-	APIAddr      string   `json:"api_addr"`
-	Listen       []string `json:"listen"`
-	Network      string   `json:"network"`
-	AllowedPeers []string `json:"allowed_peers"`
-	Bootstrap    []string `json:"bootstrap"`
-	Relays       []string `json:"relays"`
-	RelayService bool     `json:"relay_service"`
-	DHTServer    bool     `json:"dht_server"`
-	Limits       Limits   `json:"limits"`
+	Applications []Application `json:"applications"`
+	DataDir      string        `json:"data_dir"`
+	APIAddr      string        `json:"api_addr"`
+	Listen       []string      `json:"listen"`
+	Network      string        `json:"network"`
+	AllowedPeers []string      `json:"allowed_peers"`
+	Bootstrap    []string      `json:"bootstrap"`
+	Relays       []string      `json:"relays"`
+	RelayService bool          `json:"relay_service"`
+	DHTServer    bool          `json:"dht_server"`
+	Limits       Limits        `json:"limits"`
+}
+
+type Application struct {
+	Name      string   `json:"name"`
+	TokenFile string   `json:"token_file"`
+	Services  []string `json:"services"`
+	ReadFiles bool     `json:"read_files"`
+	Upload    bool     `json:"upload"`
 }
 
 type Limits struct {
@@ -103,6 +113,11 @@ func Load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("resolve data_dir: %w", err)
 		}
 	}
+	for i, a := range cfg.Applications {
+		if a.TokenFile != "" && !filepath.IsAbs(a.TokenFile) {
+			cfg.Applications[i].TokenFile = filepath.Join(filepath.Dir(path), a.TokenFile)
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -112,6 +127,21 @@ func Load(path string) (Config, error) {
 var networkPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 func (c Config) Validate() error {
+	if len(c.Applications) > 128 {
+		return errors.New("too many applications")
+	}
+	seen := map[string]bool{"operator": true, "anonymous": true}
+	for _, a := range c.Applications {
+		if !networkPattern.MatchString(a.Name) || seen[a.Name] || strings.TrimSpace(a.TokenFile) == "" || len(a.Services) > 128 {
+			return errors.New("invalid application name, token_file or service list")
+		}
+		seen[a.Name] = true
+		for _, name := range a.Services {
+			if err := model.ValidateService(name); err != nil {
+				return err
+			}
+		}
+	}
 	if c.RelayService && len(c.Relays) > 0 {
 		return errors.New("relay_service and relay client relays must use separate nodes")
 	}
@@ -285,5 +315,5 @@ func LoadToken(path string) (string, error) {
 }
 
 func privateTokenFile(info os.FileInfo) bool {
-	return info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0)
+	return info.Mode().IsRegular() && platform.PrivateMode(info.Mode())
 }

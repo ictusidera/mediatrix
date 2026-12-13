@@ -6,7 +6,7 @@ Mediatrix は自分が管理するノードのための transport / daemon で�
 
 allowed_peers は、その peer が任意の論理 service 名を提供・広告することも信頼します。service ACL は inbound caller の権限であり、service 名の所有者を固定する provider pinning ではありません。侵害された許可 node が別 service を名乗ることは防げないため、互いに信頼する管理ドメインに限定してください。
 
-local API token を持つプログラムは、登録・ACL変更・file読み出しができる operator です。同一 OS account の悪意あるプロセスや管理者を隔離しません。handler は localhost の他サービスと同様の OS 信頼境界です。handler に独立した署名/tokenを付ける仕組みはなく、他 local process が handler に直接 POST して caller_peer を偽装できるため、handler の副作用の権限判断はこの境界を理解して設計してください。
+管理用 API token を持つプログラムは、登録・ACL変更・file読み出しができる operator です。同一 OS account の悪意あるプロセスや管理者を隔離しません。handler は localhost の他サービスと同様の OS 信頼境界です。handler に独立した署名/tokenを付ける仕組みはなく、他 local process が handler に直接 POST して caller_peer を偽装できるため、handler の副作用の権限判断はこの境界を理解して設計してください。
 
 handler URL は http + numeric loopback + explicit port のみです。userinfo/query/fragment、DNS、redirect、environment proxy は禁止します。URL path に秘密を埋め込まないでください。各 API/handler の入力・結果と token は daemon log に記録しません。peer ID / request ID / latency / success のみ RPC log に記録します。
 
@@ -43,6 +43,10 @@ API TCP接続は `2 * max_concurrent + 16` に制限し、未認証 / idle socke
 
 DHT provider metadata は最大1024 keys、各16 peers、各8 addresses、5分TTL。満杯時は最古 key を退避し、定期再広告で更新します。非接続 peer addresses は2048、signed records256、protocols32。DHT query/routing は allowed peers のみです。trusted peer の妨害を完全に防ぐ availability 保証はなく、上限内の負荷や record eviction は起こり得ます。監視は JSON logs と authenticated `/v1/node` / `/v1/health` が基点です。Prometheus exporter はまだありません。
 
+明示した RPC ID の履歴は最大 100 万件です。サービス名と ID の組の SHA-256 と有効期限を bbolt に記録し、次回の記録時に期限切れを最大 64 件ずつ掃除します。保存領域は再利用しますが DB ファイルは自動縮小しません。履歴は blob 上限とは別です。満杯時は新しい明示 ID に 429、保存障害時は 502 を返し、実行しません。OS の時計を大きく進めた場合やバックアップへ戻した場合には履歴を失う可能性があります。
+
+API ログはクライアント名、既知の経路、HTTP ステータス、所要時間を記録します。401 / 403 の増加は認証・設定、409 は ID の再利用、429 は同時実行数と履歴容量を確認します。HTTP 200 にも業務エラーを含み得ます。ログは標準エラーまたは `--log-file` へ追記し、保管期限・ローテーションは管理者が設定します。ファイル出力の場合は停止中に退避してください。
+
 ## relay / NAT
 
 TCP と QUIC の直結、管理 relay の circuit v2 を使います。static relay client では reservation と hole-punch を libp2p に任せます。relay_service は public reachability、static relay client は private reachability を明示する設定です。両役割を同一 node で混ぜないでください。
@@ -57,12 +61,12 @@ public bootstrap / relay への暗黙接続、UPnP port mapping はしません�
 
 data directory は専用 account のローカル disk に置き、NFS/共有ディレクトリは使わないでください。Unix は0700/0600、Windows は owner-only NTFS ACLを operator が設定します。Go の mode bits は Windows DACL の検証を保証しません。`--token-file` の Unix private permissions は検査しますが Windows ではACLの運用が必要です。
 
-通常停止はSIGINT/SIGTERM、API request の最大10秒 grace、残ったHTTP接続は強制close、P2P/handlerをcancelして保存領域のlockを解放します。アップロード途中はcommitせずtemporary fileを片付けます。強制kill/電源断の復旧は下記を参照してください。
+通常停止は Linux の SIGINT/SIGTERM、Windows の Ctrl+C またはサービス停止通知、API request の最大10秒 grace、残ったHTTP接続は強制close、P2P/handlerをcancelして保存領域のlockを解放します。アップロード途中はcommitせずtemporary fileを片付けます。強制kill/電源断の復旧は下記を参照してください。
 
 ### Crash / backup
 
-- `.daemon-lock/owner` はPID診断情報であり、lockを自動回収する権限ではありません
-- crash後は、同じdata_dirを使うdaemonが完全に停止していると確認してから、`.daemon-lock/owner` と空 `.daemon-lock` directory だけを削除して再起動します
+- `requests.db` を bbolt が排他オープンします。プロセス終了で OS がロックを解放するため、強制終了後も同じ設定で起動できます。DB を削除・置換すると重複防止記録を失います。運転中は DB やディレクトリを操作しないでください
+- 旧版の `.daemon-lock` が残っている場合に限り、同じdata_dirを使うdaemonが完全に停止していると確認してから、`.daemon-lock/owner` と空 `.daemon-lock` directory だけを削除して再起動します
 - 不正registry、失われたblob、symlink、破損contentは fail closed。勝手に空registryを作りません
 - 起動時に有効registryを確認した後、未commit upload / registry staging と未参照blobを掃除します
 - backupはdaemon停止後にdata_dir全体を取得します。identity.keyを失うとpeer IDが変わり、相手allowlist/ACLの更新が必要です
@@ -71,6 +75,6 @@ data directory は専用 account のローカル disk に置き、NFS/共有デ�
 
 ## 既知の設計制約
 
-request_id は相関用で、永続 dedup / exactly-once 保証はありません。timeout/cancel/切断でも既に起きた副作用は巻き戻せません。重要な更新をするhandlerは独自のidempotency保存と結果照会を実装し、outcome_unknownの場合に問い合わせてください。
+明示 request_id を使った重複防止は [API 契約](api.md) の範囲に限ります。timeout/cancel/切断でも既に起きた副作用は巻き戻せません。重要な更新をするhandlerは独自のidempotency保存と結果照会を実装し、outcome_unknownの場合に問い合わせてください。
 
-サービス削除とACL変更は新規受理に適用します。既に認証して進行中のRPC/転送を遡って取り消すものではありません。local-only nodeは起動できますが、remoteアクセスは明示設定後だけです。OS service installer、auto update、証明書/鍵のrotation workflow、metrics exporter、public cloud配備はこの版の範囲外です。
+サービス削除とACL変更は新規受理に適用します。既に認証して進行中のRPC/転送を遡って取り消すものではありません。local-only nodeは起動できますが、remoteアクセスは明示設定後だけです。auto update、証明書/鍵のrotation workflow、metrics exporter、public cloud配備はこの版の範囲外です。

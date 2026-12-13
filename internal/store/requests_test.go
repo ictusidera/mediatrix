@@ -1,0 +1,73 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+)
+
+func TestRequestLimitAndExpiry(t *testing.T) {
+	s := newStore(t, 100, 100)
+	now := time.Now()
+	reserve := func(id string) error { return s.reserve(t.Context(), "service:x", id, now, 100) }
+	for i := range 100 {
+		if err := reserve(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(reserve("x"), ErrJournalFull) {
+		t.Fatal("evicted an unexpired ID")
+	}
+	if !errors.Is(reserve("0"), ErrDuplicate) {
+		t.Fatal("forgot a live reservation")
+	}
+	now = now.Add(retention)
+	for i := range 100 {
+		if err := reserve(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !errors.Is(reserve("y"), ErrJournalFull) {
+		t.Fatal("wrong count after cleanup")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(s.Reserve(ctx, "service:x", "cancel"), context.Canceled) {
+		t.Fatal("accepted canceled request")
+	}
+}
+
+func TestProcessExitReleasesStoreWithoutLosingReservation(t *testing.T) {
+	const env = "MEDIATRIX_TEST_CRASH_STORE"
+	if dir := os.Getenv(env); dir != "" {
+		s, err := Open(dir, 100, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Reserve(t.Context(), "service:x", "op"); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(42) // no Close or deferred cleanup
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestProcessExitReleasesStoreWithoutLosingReservation$")
+	cmd.Env = append(os.Environ(), env+"="+dir)
+	if out, err := cmd.CombinedOutput(); err == nil || cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 42 {
+		t.Fatalf("child: %v %s", err, out)
+	}
+	s, err := Open(dir, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !errors.Is(s.Reserve(t.Context(), "service:x", "op"), ErrDuplicate) {
+		t.Fatal("lost reservation")
+	}
+	if err = s.Reserve(t.Context(), "service:y", "op"); err != nil {
+		t.Fatal(err)
+	}
+}

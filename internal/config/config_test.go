@@ -43,6 +43,11 @@ func TestValidate(t *testing.T) {
 		name   string
 		change func(*Config)
 	}{
+		{"missing token file", func(c *Config) { c.Applications = []Application{{Name: "app"}} }},
+		{"invalid service scope", func(c *Config) {
+			c.Applications = []Application{{Name: "app", TokenFile: "app.token", Services: []string{"*"}}}
+		}},
+		{"reserved name", func(c *Config) { c.Applications = []Application{{Name: "operator", TokenFile: "app.token"}} }},
 		{"missing data", func(c *Config) { c.DataDir = "" }},
 		{"missing network", func(c *Config) { c.Network = "" }},
 		{"unsafe network", func(c *Config) { c.Network = "../../public" }},

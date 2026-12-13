@@ -28,6 +28,19 @@ owner-only に制限してください。Go の file mode は Windows DACL を�
 を設定して再起動します。Peer ID は `node` が出力する canonical form を使用します。
 `network` は全参加 node で一致させます。`data_dir` の相対 path は config file 所在地が基準です。
 
+## アプリの権限
+
+管理トークンは全操作が可能です。アプリには `applications` に設定した個別のトークンを渡します。各項目の例は [導入手順](install.md) にあります。全トークンは異なる値にし、設定変更時は再起動します。
+
+| アプリの設定 | 許可される操作 |
+| --- | --- |
+| 追加権限なし | `GET /v1/health` |
+| `services` | 列挙したサービス名への `POST /v1/call`。全メソッドが対象 |
+| `upload` | `POST /v1/files` |
+| `read_files` | `POST /v1/fetch` と `GET /v1/files/<digest>`。キーを知るすべてのローカルファイルと、このノードが取得を許可されたファイルが対象 |
+
+未認証は 401、アプリ権限不足は 403 です。ノード情報・サービス一覧・登録変更・ファイル公開先の変更は管理者専用です。アップロードだけを許可したアプリは取得できません。ファイルごとの公開先 ACL は他ノードからのアクセスに適用します。同一デーモンのアプリごとにファイルを隔離する場合は、デーモンとデータ領域を分けます。
+
 ## CLI
 
 global flags は command より前です。
@@ -70,7 +83,7 @@ service 名は `service:` から始まる1–128文字の名前です。使用�
 `GET /v1/node` → 200:
 
 ```json
-{"version":"0.2.0-dev","peer_id":"PEER_ID","addrs":["/ip4/127.0.0.1/tcp/1234/p2p/PEER_ID"],"connected_peers":0,"services":0,"files":0,"network":"my-private-network"}
+{"version":"0.3.0-dev","peer_id":"PEER_ID","addrs":["/ip4/127.0.0.1/tcp/1234/p2p/PEER_ID"],"connected_peers":0,"services":0,"files":0,"network":"my-private-network"}
 ```
 
 `GET /v1/services` → 200: 下記 Service object の配列。
@@ -160,7 +173,9 @@ remote fetch を暗黙には開始しません。
 - CLI の `--timeout` は1–310秒、既定45秒。全 global flags と同じく command の前へ置きます。fetch の取得要求と content download は別 HTTP request です
 - 例: `mediatrix --timeout 125s call --service service:demo --method work --params '{}' --timeout-ms 120000`。daemon 側 timeout も必要な長さに設定してください
 - client 切断、deadline、peer stream reset は処理 cancel を伝播させます。ただし handler がすでに外部へ与えた副作用は取り消せません
-- **request_id は相関 ID です。daemon は deduplication、exactly-once、永続 replay cache を提供しません。同じ ID で再送すると再実行されます**
+- 更新操作では、アプリで新しい UUID 等を生成して送信前に保持し、再試行には必ず同じ `request_id` を使います。1〜128 バイトで NUL・CR・LF は不可。ログに出るので秘密を含めないでください。省略または空文字の場合は相関用 ID が自動生成され、重複防止の対象外です
+- 明示 ID は送信直前に呼び出し元のデータ領域へ記録します。同じサービス名と ID はアプリ、メソッド、引数にかかわらず 24 時間共有されます。同時呼び出しでも実行は最大 1 回です。送信前の障害では一度も実行されない場合があります
+- 同じ操作の再送は送信直前の検査で HTTP 409 `conflict`、`outcome_unknown: true` になります。元の結果は保存しません。提供先を発見できない場合は先に 404 等が返ります。応答を失ったら新しい ID を振り直さず、業務側で結果を確認してください
 - 送信開始後の RPC failure は provider を切り替えて自動再試行しません。`outcome_unknown: true`、または CLI の「outcome unknown」は成功/失敗が未確定であることを示します
 - mutation の安全な再試行が必要なら、handler 側で request ID と request 内容を検証する永続的な重複排除・結果保存を実装してください
 

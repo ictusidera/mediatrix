@@ -12,12 +12,13 @@ Windows / Linux 上の各言語のアプリが、ローカル常駐 daemon の H
 - `internal/node`: trusted peer discovery、ACL、RPC、ファイル転送、handler 呼び出し
 - `internal/store`: 排他的 data directory、JSON 登録、SHA256 content store
 - `internal/config` / `internal/model`: 検証済み設定と versioned 公開 JSON 契約
+- `internal/platform` は Windows サービス、シグナル、ファイル権限とディレクトリ同期の OS 差分を扱う。
 
 ## 信頼と handler
 
-Peer ID の明示 allowlist を接続 gate で適用し、さらに各 service/file の allowed_peers を適用する。空の ACL は remote deny。自分自身のローカル API は operator 権限を持つため local call / file 読み出しを許可する。公開 bootstrap は使わず、bootstrap と relay も allowlist 内の利用者管理ノードに限定する。DHT namespace は分離用であり秘密鍵の代替ではない。
+Peer ID の明示 allowlist を接続 gate で適用し、さらに各 service/file の allowed_peers を適用する。空の ACL は remote deny。ローカル API は管理者とアプリを区別し、アプリには許可されたサービス呼び出しとファイル操作だけを許可する。公開 bootstrap は使わず、bootstrap と relay も allowlist 内の利用者管理ノードに限定する。DHT namespace は分離用であり秘密鍵の代替ではない。
 
-Handler は operator が登録した numeric loopback の HTTP URL のみ。DNS 名・userinfo・query・fragment を拒否し、proxy と redirect は利用しない。呼び出し側が URL・command を指定する仕組みはない。認証済み caller peer / request ID / method / JSON params を渡す。応答は JSON result または error。ローカル token を持つ process は信頼対象であり、任意の hostile local process を隔離する sandbox ではない。
+Handler は operator が登録した numeric loopback の HTTP URL のみ。DNS 名・userinfo・query・fragment を拒否し、proxy と redirect は利用しない。呼び出し側が URL・command を指定する仕組みはない。認証済み caller peer / request ID / method / JSON params を渡す。応答は JSON result または error。管理 token を持つ process は信頼対象であり、任意の hostile local process を隔離する sandbox ではない。
 
 ## 発見とネットワーク
 
@@ -27,7 +28,7 @@ TCP + QUIC と circuit relay v2 を libp2p が扱う。operator 指定 peer 以�
 
 1 stream = 1 bounded JSON request / 1 bounded JSON response。timeout は caller と daemon の上限の小さい方を使う。HTTP request cancel は stream reset に伝播し、remote 側は handler HTTP request を cancel する。
 
-request の書き込み開始前の接続失敗は別 provider を探せる。書き込み開始後は daemon が自動再試行しない。応答が失われた場合は outcome_unknown=true。request_id は相関用であり durable deduplication ではない。外部副作用の exactly-once は保証しない。再送を必要とする service は request_id を使った独自の永続的 idempotency を実装する。
+request の書き込み開始前の接続失敗は別 provider を探せる。書き込み開始後は daemon が自動再試行しない。応答が失われた場合は outcome_unknown=true。呼び出し元は明示 request_id をサービス単位で 24 時間永続化し、重複時に再送を拒否する。外部副作用の exactly-once は保証しない。再送を必要とする service は request_id を使った独自の永続的 idempotency を実装する。
 
 ## 永続化とファイル
 

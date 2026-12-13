@@ -45,8 +45,8 @@ func (n *Node) SetFileAccess(ctx context.Context, key string, peers []string) er
 	n.scheduleAnnounce()
 	return nil
 }
-func (n *Node) OpenFile(key string) (io.ReadCloser, model.FileInfo, error) {
-	r, info, err := n.store.OpenFile(key)
+func (n *Node) OpenFile(ctx context.Context, key string) (io.ReadCloser, model.FileInfo, error) {
+	r, info, err := n.store.OpenFile(ctx, key)
 	return r, info, storageError(err)
 }
 func (n *Node) Fetch(ctx context.Context, req model.FetchRequest) (model.FileInfo, error) {
@@ -65,7 +65,7 @@ func (n *Node) Fetch(ctx context.Context, req model.FetchRequest) (model.FileInf
 	stop := context.AfterFunc(n.ctx, cancel)
 	defer stop()
 	if _, ok := n.store.GetFile(req.Key); ok {
-		f, info, err := n.store.OpenFile(req.Key)
+		f, info, err := n.store.OpenFile(ctx, req.Key)
 		if err == nil {
 			_ = f.Close()
 		}
@@ -164,7 +164,10 @@ func (n *Node) handleFile(s network.Stream) {
 	defer cancel()
 	unbind := bindStream(ctx, s)
 	defer unbind()
-	f, info, err := n.store.OpenFile(req.Key)
+	// A caller keeps its write side open until the transfer ends.
+	// A reset during verification must also cancel local hashing.
+	go func() { var b [1]byte; _, _ = s.Read(b[:]); cancel() }()
+	f, info, err := n.store.OpenFile(ctx, req.Key)
 	if err != nil {
 		_ = writeFrame(s, fileHeader{Error: model.Err("unavailable", "file unavailable")}, n.cfg.Limits.MaxJSONBytes)
 		return

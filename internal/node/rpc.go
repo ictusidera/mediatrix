@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ictusidera/mediatrix/internal/model"
+	"github.com/ictusidera/mediatrix/internal/store"
 	"github.com/libp2p/go-libp2p/core/network"
 )
 
@@ -17,7 +18,8 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 	if err := validateCall(req); err != nil {
 		return response, model.Err("invalid", err.Error())
 	}
-	if req.RequestID == "" {
+	explicitID := req.RequestID != ""
+	if !explicitID {
 		var id [16]byte
 		if _, err := rand.Read(id[:]); err != nil {
 			return response, err
@@ -33,7 +35,34 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 	defer cancel()
 	stop := context.AfterFunc(n.ctx, cancel)
 	defer stop()
+	// Reserve here, at the originating daemon, so provider changes and
+	// loss of the client connection cannot cause a second dispatch.
+	reserve := func() error {
+		if !explicitID {
+			return ctx.Err()
+		}
+		err := n.store.Reserve(ctx, req.Service, req.RequestID)
+		switch {
+		case errors.Is(err, store.ErrDuplicate):
+			return &model.Error{Code: "conflict", Message: "request ID already used; check the original outcome", OutcomeUnknown: true}
+		case errors.Is(err, store.ErrJournalFull):
+			return model.Err("busy", "request history full")
+		case err != nil:
+			if ctx.Err() != nil {
+				return timeoutError(ctx.Err(), false)
+			}
+			n.log.Error("cannot reserve request", "error", err)
+			return model.Err("unavailable", "request history unavailable")
+		}
+		if ctx.Err() != nil {
+			return timeoutError(ctx.Err(), true)
+		}
+		return nil
+	}
 	if _, ok := n.store.GetService(req.Service); ok {
+		if err := reserve(); err != nil {
+			return response, err
+		}
 		return n.invoke(ctx, n.host.ID().String(), req)
 	}
 	providers := n.providers(ctx, req.Service)
@@ -52,10 +81,15 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 			_ = s.Reset()
 			return response, model.Err("too_large", "RPC request exceeds frame limit")
 		}
+		if err := reserve(); err != nil {
+			_ = s.Reset()
+			return response, err
+		}
 		unbind := bindStream(ctx, s)
 		// From this point the peer may have received/started the request. No retry.
 		err = writeFrame(s, req, n.cfg.Limits.MaxJSONBytes)
 		if err == nil {
+			response = model.CallResponse{}
 			err = readFrame(s, &response, n.cfg.Limits.MaxJSONBytes)
 		}
 		unbind()

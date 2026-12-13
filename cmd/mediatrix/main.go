@@ -93,7 +93,7 @@ func run(args []string, out, errOut io.Writer) error {
 		fs.StringVar(&method, "method", "", "handler method")
 		fs.StringVar(&params, "params", "null", "JSON parameters")
 		fs.Int64Var(&timeoutMS, "timeout-ms", 0, "remote execution timeout in milliseconds (0 uses daemon default)")
-		fs.StringVar(&requestID, "request-id", "", "optional correlation ID (does not deduplicate calls)")
+		fs.StringVar(&requestID, "request-id", "", "optional unique operation ID (same service and ID blocked for 24h)")
 	case "upload":
 		fs.StringVar(&file, "file", "", "regular file to upload")
 	case "grant-file":

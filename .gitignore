@@ -40,3 +40,5 @@ mediatrix-data/
 identity.key
 *.token
 __pycache__/
+requests.db
+*.log

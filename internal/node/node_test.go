@@ -128,7 +128,7 @@ func TestTwoNodeRPCAndFile(t *testing.T) {
 	if got.Size != int64(len(content)) || len(got.AllowedPeers) != 0 {
 		t.Fatalf("bad fetched metadata: %+v", got)
 	}
-	f, _, e := b.OpenFile(info.Key)
+	f, _, e := b.OpenFile(context.Background(), info.Key)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -201,6 +201,9 @@ func TestRPCCancelReachesHandlerAndNoRetry(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("handler did not receive cancellation")
 	}
+	if _, err := b.Call(context.Background(), call()); !isConflict(err) {
+		t.Fatalf("retry after reset: %v", err)
+	}
 	if calls.Load() != 1 {
 		t.Fatalf("duplicated call: %d", calls.Load())
 	}
@@ -253,7 +256,7 @@ func TestRestartAndCorruptContent(t *testing.T) {
 	if restored.Info().PeerID != id || len(restored.Services()) != 1 {
 		t.Fatal("identity/service missing after restart")
 	}
-	f, _, e := restored.OpenFile(info.Key)
+	f, _, e := restored.OpenFile(context.Background(), info.Key)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -262,7 +265,7 @@ func TestRestartAndCorruptContent(t *testing.T) {
 	if e = os.WriteFile(filepath.Join(c.DataDir, "blobs", digest), []byte("corrupt me"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e = restored.OpenFile(info.Key); e == nil {
+	if _, _, e = restored.OpenFile(context.Background(), info.Key); e == nil {
 		t.Fatal("corrupt content served")
 	}
 }
@@ -285,7 +288,9 @@ func TestHandlerRejectsRedirectAndOversize(t *testing.T) {
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(bytes.Repeat([]byte("x"), 1024)) }))
 	defer big.Close()
 	register(t, n, big.URL, nil)
-	if _, e := n.Call(context.Background(), call()); e == nil {
+	req := call()
+	req.RequestID = "oversize"
+	if _, e := n.Call(context.Background(), req); e == nil {
 		t.Fatal("oversize response accepted")
 	}
 }
@@ -471,6 +476,13 @@ func TestLostResponseDoesNotTrySecondProvider(t *testing.T) {
 	if !errors.As(e, &api) || !api.OutcomeUnknown {
 		t.Fatalf("expected unknown: %v", e)
 	}
+	if err := cn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startNode(t, c)
+	if _, err := restarted.Call(t.Context(), call()); !isConflict(err) {
+		t.Fatalf("retry after lost response and restart: %v", err)
+	}
 	if first.Load() != 1 || second.Load() != 0 {
 		t.Fatalf("retry detected first=%d second=%d", first.Load(), second.Load())
 	}
@@ -515,4 +527,73 @@ func FuzzReadFrame(f *testing.F) {
 		var request model.CallRequest
 		_ = readFrame(bytes.NewReader(b), &request, 1024)
 	})
+}
+
+func isConflict(err error) bool {
+	var api *model.Error
+	return errors.As(err, &api) && api.Code == "conflict" && api.OutcomeUnknown
+}
+
+func TestConcurrentRetryAndChangedPayload(t *testing.T) {
+	c, _ := testConfig(t)
+	n := startNode(t, c)
+	var count atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		io.WriteString(w, `{"result":42}`)
+	}))
+	defer srv.Close()
+	register(t, n, srv.URL, nil)
+	results := make(chan error, 8)
+	for range 8 {
+		go func() { _, e := n.Call(t.Context(), call()); results <- e }()
+	}
+	successes := 0
+	for range 8 {
+		if e := <-results; e == nil {
+			successes++
+		} else if !isConflict(e) {
+			t.Fatal(e)
+		}
+	}
+	req := call()
+	req.Params = json.RawMessage("42")
+	if _, e := n.Call(t.Context(), req); !isConflict(e) {
+		t.Fatalf("changed body accepted: %v", e)
+	}
+	if successes != 1 || count.Load() != 1 {
+		t.Fatalf("responses %d, executions %d", successes, count.Load())
+	}
+}
+
+func TestFileResetDoesNotPublishPartialData(t *testing.T) {
+	a, b := pair(t)
+	info, err := a.Upload(t.Context(), strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.SetFileAccess(t.Context(), info.Key, []string{b.Info().PeerID}); err != nil {
+		t.Fatal(err)
+	}
+	var sent atomic.Bool
+	a.host.SetStreamHandler(fileProtocol, func(s network.Stream) {
+		defer s.Reset()
+		var req fileRequest
+		if readFrame(s, &req, 1<<20) != nil {
+			return
+		}
+		if writeFrame(s, fileHeader{Key: info.Key, Size: info.Size}, 1<<20) != nil {
+			return
+		}
+		if _, err := s.Write([]byte("pay")); err == nil {
+			sent.Store(true)
+		}
+	})
+	if _, e := b.Fetch(t.Context(), model.FetchRequest{Key: info.Key}); e == nil || !sent.Load() {
+		t.Fatalf("reset: %v", e)
+	}
+	entries, e := os.ReadDir(filepath.Join(b.cfg.DataDir, "blobs"))
+	if e != nil || len(entries) != 0 || len(b.store.Files()) != 0 {
+		t.Fatalf("incomplete content persisted: %v %v", entries, e)
+	}
 }

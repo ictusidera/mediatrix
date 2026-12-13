@@ -116,7 +116,7 @@ func TestRestartRegistryAndCopies(t *testing.T) {
 	if !ok || restored.AllowedPeers[0] != "peer-a" {
 		t.Fatal(restored)
 	}
-	r, restoredFile, err := reopened.OpenFile(info.Key)
+	r, restoredFile, err := reopened.OpenFile(context.Background(), info.Key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +263,7 @@ func TestRequestedKeyMismatchAndInvalidKeys(t *testing.T) {
 		}
 	}
 	for _, key := range []string{"../registry.json", "file:sha256:../escape", strings.Repeat("a", 64), "file:sha256:" + strings.Repeat("A", 64)} {
-		if _, _, err := s.OpenFile(key); err == nil {
+		if _, _, err := s.OpenFile(context.Background(), key); err == nil {
 			t.Errorf("opened invalid key %q", key)
 		}
 		if _, err := s.Put(context.Background(), strings.NewReader("data"), key); err == nil {
@@ -283,7 +283,7 @@ func TestCorruptionDetectedBeforeServe(t *testing.T) {
 			if err := os.WriteFile(s.blobPath(info.Key), []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
-			r, _, err := s.OpenFile(info.Key)
+			r, _, err := s.OpenFile(context.Background(), info.Key)
 			if !errors.Is(err, ErrCorrupt) || r != nil {
 				t.Fatalf("corrupt file exposed: %v %v", r, err)
 			}
@@ -319,7 +319,9 @@ func TestRegistryStrictDecoding(t *testing.T) {
 			if string(actual) != data {
 				t.Fatal("invalid registry modified")
 			}
-			if _, err := os.Stat(filepath.Join(dir, lockName)); !errors.Is(err, os.ErrNotExist) {
+			if db, err := openRequests(dir); err == nil {
+				db.Close()
+			} else {
 				t.Fatalf("lock not released after failed open: %v", err)
 			}
 		})
@@ -384,7 +386,7 @@ func TestConcurrentMutationsAndReads(t *testing.T) {
 			_ = s.Services()
 			_ = s.Files()
 			_, _ = s.GetFile(info.Key)
-			f, _, err := s.OpenFile(info.Key)
+			f, _, err := s.OpenFile(context.Background(), info.Key)
 			if err != nil {
 				t.Error(err)
 				return
@@ -542,7 +544,7 @@ func TestRejectSymlinks(t *testing.T) {
 		if err := os.Symlink(target, path); err != nil {
 			t.Skip(err)
 		}
-		if f, _, err := s.OpenFile(info.Key); err == nil {
+		if f, _, err := s.OpenFile(context.Background(), info.Key); err == nil {
 			f.Close()
 			t.Fatal("served symlink blob")
 		}
@@ -578,7 +580,7 @@ func TestServiceValidationAndClosedStore(t *testing.T) {
 	if _, err := s.Put(context.Background(), strings.NewReader("new"), ""); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
-	if _, _, err := s.OpenFile(info.Key); !errors.Is(err, ErrClosed) {
+	if _, _, err := s.OpenFile(context.Background(), info.Key); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
 }
@@ -626,5 +628,19 @@ func TestQueuedUploadCancellationAndRegistryAvailability(t *testing.T) {
 	close(release)
 	if err := <-firstDone; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVerificationHonorsCancellation(t *testing.T) {
+	s := newStore(t, 100, 100)
+	info, err := s.Put(t.Context(), strings.NewReader("content"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f, _, err := s.OpenFile(ctx, info.Key)
+	if f != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled verification: %v", err)
 	}
 }

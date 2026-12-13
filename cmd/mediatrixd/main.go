@@ -11,31 +11,32 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/ictusidera/mediatrix/internal/config"
 	"github.com/ictusidera/mediatrix/internal/control"
 	"github.com/ictusidera/mediatrix/internal/model"
 	"github.com/ictusidera/mediatrix/internal/node"
+	"github.com/ictusidera/mediatrix/internal/platform"
 )
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stderr, logger); err != nil {
+	err := platform.Run(func(ctx context.Context, ready func()) error {
+		return serve(ctx, os.Args[1:], os.Stderr, logger, ready)
+	})
+	if err != nil {
 		logger.Error("daemon failed", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger) error {
+func serve(ctx context.Context, args []string, out io.Writer, logger *slog.Logger, ready func()) (runErr error) {
 	fs := flag.NewFlagSet("mediatrixd", flag.ContinueOnError)
 	fs.SetOutput(out)
 	path := fs.String("config", "", "required JSON configuration file")
 	tokenFile := fs.String("token-file", "", "private API token file (otherwise MEDIATRIX_API_TOKEN)")
+	logPath := fs.String("log-file", "", "append JSON logs to a private file instead of stderr")
 	version := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -52,6 +53,19 @@ func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger)
 	}
 	if *path == "" {
 		return errors.New("--config is required")
+	}
+	if *logPath != "" {
+		f, err := os.OpenFile(*logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		logger = slog.New(slog.NewJSONHandler(f, nil))
+		defer func() {
+			if runErr != nil {
+				logger.Error("daemon failed", "error", runErr)
+			}
+		}()
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
@@ -83,15 +97,19 @@ func run(ctx context.Context, args []string, out io.Writer, logger *slog.Logger)
 	if err != nil {
 		return fmt.Errorf("start node: %w", err)
 	}
-	defer n.Close()
+	defer func() { runErr = errors.Join(runErr, n.Close()) }()
 	server, err := control.New(cfg.APIAddr, token, n, cfg.Limits.MaxJSONBytes, cfg.Limits.MaxFileBytes, cfg.Limits.MaxConcurrent, time.Duration(cfg.Limits.TimeoutSeconds)*time.Second)
 	if err != nil {
 		return fmt.Errorf("configure control API: %w", err)
+	}
+	if err := server.ConfigureApps(cfg.Applications, logger); err != nil {
+		return fmt.Errorf("application credentials: %w", err)
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	info := n.Info()
 	logger.Info("daemon started", "version", model.Version, "peer_id", info.PeerID, "api_addr", listener.Addr().String(), "network", cfg.Network, "local_only", len(cfg.AllowedPeers) == 0)
+	ready()
 	var serveFailure error
 	select {
 	case <-ctx.Done():

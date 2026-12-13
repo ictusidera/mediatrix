@@ -92,7 +92,7 @@ func (m *mockBackend) Fetch(ctx context.Context, req model.FetchRequest) (model.
 	}
 	return model.FileInfo{Key: req.Key, Size: 4}, nil
 }
-func (m *mockBackend) OpenFile(key string) (io.ReadCloser, model.FileInfo, error) {
+func (m *mockBackend) OpenFile(ctx context.Context, key string) (io.ReadCloser, model.FileInfo, error) {
 	m.calls.Add(1)
 	if m.open != nil {
 		return m.open(key)

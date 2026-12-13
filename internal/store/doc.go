@@ -18,11 +18,8 @@
 // serves that same descriptor. External writers violate the private-directory
 // boundary and could change a file after verification.
 //
-// The .daemon-lock directory is acquired by exclusive mkdir on all platforms.
-// It is removed only by the daemon's normal Close. After a crash, the operator
-// must confirm that no daemon is using the directory, then remove only owner
-// and the empty .daemon-lock directory. The PID in owner is diagnostic, never
-// authority to steal a lock (PID reuse and other hosts make that unsafe).
+// The exclusive bbolt lock on requests.db covers the entire store. Process
+// exit releases it. Never concurrently start a legacy daemon on the same data.
 // Registry and blob staging files left by a crash are cleaned only after the
 // lock is acquired and the registry validates. A digest-named blob unreferenced
 // by the valid registry is also cleaned as an interrupted pre-registry commit.

@@ -7,12 +7,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -38,14 +38,15 @@ type Backend interface {
 	Upload(context.Context, io.Reader) (model.FileInfo, error)
 	SetFileAccess(context.Context, string, []string) error
 	Fetch(context.Context, model.FetchRequest) (model.FileInfo, error)
-	OpenFile(string) (io.ReadCloser, model.FileInfo, error)
+	OpenFile(context.Context, string) (io.ReadCloser, model.FileInfo, error)
 }
 
 // Server owns HTTP deadlines, authentication, limits, and a node backend.
 type Server struct {
 	http            *http.Server
 	backend         Backend
-	tokenHash       [sha256.Size]byte
+	principals      []principal
+	logger          *slog.Logger
 	maxJSON         int64
 	maxFile         int64
 	timeout         time.Duration
@@ -73,8 +74,10 @@ func New(addr, token string, backend Backend, maxJSON, maxFile int64, maxConcurr
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
 		ctx: ctx, cancel: cancel, connectionLimit: 2*maxConcurrent + 16,
-		backend: backend, tokenHash: sha256.Sum256([]byte(token)), maxJSON: maxJSON,
-		maxFile: maxFile, timeout: timeout, concurrent: make(chan struct{}, maxConcurrent),
+		backend:    backend,
+		principals: []principal{{name: "operator", hash: sha256.Sum256([]byte(token)), operator: true}},
+		maxJSON:    maxJSON,
+		maxFile:    maxFile, timeout: timeout, concurrent: make(chan struct{}, maxConcurrent),
 	}
 	s.http = &http.Server{
 		Addr: addr, Handler: s.Handler(),
@@ -145,7 +148,13 @@ func (s *Server) Close() error {
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !s.authenticated(r) {
+	client := s.authenticate(r)
+	if s.logger != nil {
+		aw := &auditWriter{ResponseWriter: w}
+		defer s.audit(aw, r, client, time.Now())
+		w = aw
+	}
+	if client == nil {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="mediatrix"`)
 		writeAPIError(w, http.StatusUnauthorized, model.Err("unauthorized", "a valid bearer token is required"))
 		return
@@ -158,6 +167,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !loopbackHost(r.Host) {
 		writeError(w, model.Err("forbidden", "Host must be a numeric loopback address"))
+		return
+	}
+	if !client.allows(r) {
+		writeError(w, model.Err("forbidden", "operation not permitted"))
 		return
 	}
 	select {
@@ -216,6 +229,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var req model.CallRequest
 		if !s.readJSON(w, r, &req) {
+			return
+		}
+		if !client.canCall(req.Service) {
+			writeError(w, model.Err("forbidden", "service not permitted"))
 			return
 		}
 		result, err := s.backend.Call(ctx, req)
@@ -284,21 +301,6 @@ func loopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(ipText)
 	return ip != nil && ip.IsLoopback()
-}
-
-func (s *Server) authenticated(r *http.Request) bool {
-	values := r.Header.Values("Authorization")
-	var supplied string
-	valid := len(values) == 1
-	if valid {
-		scheme, token, found := strings.Cut(values[0], " ")
-		valid = found && strings.EqualFold(scheme, "Bearer") && token != ""
-		if valid {
-			supplied = token
-		}
-	}
-	digest := sha256.Sum256([]byte(supplied))
-	return subtle.ConstantTimeCompare(digest[:], s.tokenHash[:]) == 1 && valid
 }
 
 func (s *Server) services(w http.ResponseWriter, r *http.Request) {
@@ -470,7 +472,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	if !validKey(w, key) {
 		return
 	}
-	stream, info, err := s.backend.OpenFile(key)
+	stream, info, err := s.backend.OpenFile(r.Context(), key)
 	if err != nil {
 		if stream != nil {
 			stream.Close()

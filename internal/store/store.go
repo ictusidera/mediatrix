@@ -16,11 +16,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/ictusidera/mediatrix/internal/model"
+	"github.com/ictusidera/mediatrix/internal/platform"
+	bolt "go.etcd.io/bbolt"
 )
 
 const (
@@ -31,7 +32,7 @@ const (
 )
 
 var (
-	ErrLocked       = errors.New("store is locked; stop the owning daemon before explicitly removing a stale .daemon-lock directory")
+	ErrLocked       = errors.New("store is locked or has a legacy .daemon-lock directory")
 	ErrClosed       = errors.New("store is closed")
 	ErrNotFound     = errors.New("file not found")
 	ErrTooLarge     = errors.New("file exceeds the per-file size limit")
@@ -50,6 +51,7 @@ type registry struct {
 // serialized so committed data plus upload staging never exceeds maxStore.
 // Methods returning values copy ACL slices rather than exposing internal state.
 type Store struct {
+	db                       *bolt.DB
 	mu                       sync.RWMutex
 	uploads                  chan struct{}
 	dir, blobs               string
@@ -73,23 +75,23 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 	if err = privateDir(dir); err != nil {
 		return nil, fmt.Errorf("store directory: %w", err)
 	}
-	lock := filepath.Join(dir, lockName)
-	if err = os.Mkdir(lock, 0700); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil, ErrLocked
-		}
-		return nil, fmt.Errorf("create store lock: %w", err)
+
+	// Refuse a directory held by an older daemon.
+	if _, e := os.Lstat(filepath.Join(dir, lockName)); e == nil {
+		return nil, ErrLocked
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return nil, e
 	}
-	// Creation, rather than a PID liveness guess, grants exclusive ownership.
-	defer func() {
-		if err != nil {
-			_ = releaseLock(lock)
-		}
-	}()
-	if err = os.WriteFile(filepath.Join(lock, "owner"), []byte("pid="+strconv.Itoa(os.Getpid())+"\n"), 0600); err != nil {
+	db, err := openRequests(dir)
+	if err != nil {
 		return nil, err
 	}
-	s := &Store{uploads: make(chan struct{}, 1), dir: dir, blobs: filepath.Join(dir, "blobs"), maxFile: maxFile, maxStore: maxStore, services: make(map[string]model.Service), files: make(map[string]model.FileInfo)}
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+	s := &Store{db: db, uploads: make(chan struct{}, 1), dir: dir, blobs: filepath.Join(dir, "blobs"), maxFile: maxFile, maxStore: maxStore, services: make(map[string]model.Service), files: make(map[string]model.FileInfo)}
 	if err = privateDir(s.blobs); err != nil {
 		return nil, fmt.Errorf("blob directory: %w", err)
 	}
@@ -198,17 +200,8 @@ func (s *Store) Close() error {
 	if s.closed {
 		return nil
 	}
-	if err := releaseLock(filepath.Join(s.dir, lockName)); err != nil {
-		return err
-	}
 	s.closed = true
-	return nil
-}
-func releaseLock(path string) error {
-	if err := os.Remove(filepath.Join(path, "owner")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return os.Remove(path)
+	return s.db.Close()
 }
 func (s *Store) Services() []model.Service {
 	s.mu.RLock()
@@ -412,7 +405,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 		return model.FileInfo{}, err
 	}
 	if info, exists := s.files[key]; exists {
-		f, e := s.openVerified(info)
+		f, e := s.openVerified(ctx, info)
 		if e != nil {
 			return model.FileInfo{}, e
 		}
@@ -448,7 +441,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 			_ = os.Remove(destination)
 		}
 	}()
-	if err = syncDirectory(s.blobs); err != nil {
+	if err = platform.SyncDirectory(s.blobs); err != nil {
 		return model.FileInfo{}, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -471,7 +464,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 
 // OpenFile checks the entire file using constant memory before returning the
 // verified descriptor at offset zero. It never serves unverified bytes.
-func (s *Store) OpenFile(key string) (io.ReadCloser, model.FileInfo, error) {
+func (s *Store) OpenFile(ctx context.Context, key string) (io.ReadCloser, model.FileInfo, error) {
 	if _, err := model.FileDigest(key); err != nil {
 		return nil, model.FileInfo{}, err
 	}
@@ -484,13 +477,13 @@ func (s *Store) OpenFile(key string) (io.ReadCloser, model.FileInfo, error) {
 	if !ok {
 		return nil, model.FileInfo{}, ErrNotFound
 	}
-	f, err := s.openVerified(info)
+	f, err := s.openVerified(ctx, info)
 	if err != nil {
 		return nil, model.FileInfo{}, err
 	}
 	return f, copyFile(info), nil
 }
-func (s *Store) openVerified(info model.FileInfo) (*os.File, error) {
+func (s *Store) openVerified(ctx context.Context, info model.FileInfo) (*os.File, error) {
 	f, err := openRegular(s.blobPath(info.Key))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCorrupt, err)
@@ -504,11 +497,21 @@ func (s *Store) openVerified(info model.FileInfo) (*os.File, error) {
 		return fail(errors.New("size mismatch"))
 	}
 	hash := sha256.New()
-	n, err := io.Copy(hash, io.LimitReader(f, info.Size))
-	if err != nil {
-		return fail(err)
+	var n int64
+	buf := make([]byte, 32*1024)
+	for n < info.Size {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		read, err := io.ReadFull(f, buf[:min(int64(len(buf)), info.Size-n)])
+		if err != nil {
+			return fail(err)
+		}
+		hash.Write(buf[:read])
+		n += int64(read)
 	}
-	if n != info.Size || model.FileKey(hex.EncodeToString(hash.Sum(nil))) != info.Key {
+	if model.FileKey(hex.EncodeToString(hash.Sum(nil))) != info.Key {
 		return fail(errors.New("SHA-256 mismatch"))
 	}
 	// An additional byte detects growth while verification was in progress.
@@ -564,7 +567,7 @@ func (s *Store) persist(services map[string]model.Service, files map[string]mode
 	// would let callers believe an ACL change was rolled back when it was not.
 	// Blob directory sync happens before this point. A directory sync error here
 	// affects power-loss durability, not the committed in-process registry state.
-	_ = syncDirectory(s.dir)
+	_ = platform.SyncDirectory(s.dir)
 	return nil
 }
 func (s *Store) cleanStaging() error {

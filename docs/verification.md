@@ -1,5 +1,31 @@
 # 検証記録
 
+2026-12-13 UTC、`rebuild/daemon-v2`、Go 1.26.12。基点は `rebuild/mediatrix` の `6771440` です。以下は今回の変更後の結果です。
+
+| 項目 | Linux amd64 | Windows amd64 |
+| --- | --- | --- |
+| CLI と daemon のビルド | 合格 | Linux からのクロスビルド合格 |
+| `go vet ./...` | 合格 | Windows を対象に合格 |
+| `go test -race -count=1 ./...` | 合格 | 実行なし |
+| テストのコンパイル | 合格 | `go test -c -o <出力先ディレクトリ>/ ./...` で 7 パッケージ合格。実行なし |
+| Python から API を直接使う 2 ノード試験 | 合格 | CI に追加。実行なし |
+| CLI 経由の 2 ノード試験 | 合格 | Bash 版は Linux 用 |
+| OS のサービス管理機能 | systemd 登録は未実施 | SCM 登録・停止・NTFS 権限は未実施 |
+
+- Linux の `examples/verify.py` は独立した 2 プロセスと Python ハンドラーを起動。誤トークン 401、アプリの管理操作 403、非公開ファイル 404、RPC の加算結果 42 を確認しました。両プロセスを強制終了し、再起動後に Peer ID の一致、再送の 409 と結果不明通知、新しい ID の成功、公開 ACL と 128 KiB のランダムな内容の一致を確認しました。
+- `examples/smoke-two-nodes.sh` で CLI からの登録、RPC、アップロード、許可、ダウンロード、削除後の呼び出し拒否を確認しました。
+- Go テストでは TCP、QUIC、管理 DHT とリレー、同時再送 8 件で実行 1 回、応答喪失後の再起動、期限切れと履歴容量、権限、監査ログ、切断、タイムアウト、キャンセル伝播、長さ不一致・破損、転送途中のリセットと一時ファイルの掃除、容量・接続数・同時実行上限を検査しました。
+- `go mod tidy` 成功、`gofmt -l .` の出力なし。Windows のビルドは `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` を指定しました。実行環境は Linux で、実機やリモート CI の合格は確認していません。
+- 実ネットワークの NAT・ファイアウォール越え、電源断、長期間の負荷、macOS と iOS は未検証です。今回のテストは同一ホスト内のループバックで行いました。前版で報告された Kad-DHT の GO-2024-3218 は未解決として扱います。今回、脆弱性スキャンは再実行していません。
+
+## Windows での再現
+
+[導入手順](install.md) のビルド後、PowerShell で `go vet ./...`、`go test -count=1 ./...`、`python examples/verify.py .\mediatrixd.exe` を実行してください。Windows 固有のテストはサービスの制御通知を模擬します。実際のサービス起動、停止、ディレクトリの権限確認は導入手順の別工程です。
+
+---
+
+# 前版の検証記録（6771440）
+
 実施日: 2026-10-03 UTC。Linux amd64、Go 1.26.7。ソースは main `d1ecaf2ec792e1f0e8a54ac0807aae6000b5b5ec` を起点とする独立した `rebuild/mediatrix` branch。
 
 ## 最終依存構成で合格

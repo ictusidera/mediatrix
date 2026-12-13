@@ -2,21 +2,24 @@
 
 利用者が管理する Windows / Linux ノード間で、論理サービス名による RPC と SHA256 ファイル転送を提供する常駐 daemon です。各言語のアプリは認証付き loopback HTTP/JSON API を使います。ネットワークは Go/libp2p の TCP、QUIC、明示的な circuit relay v2 と専用 Kad-DHT です。
 
-この版は `main` からの再設計です。旧 `master` の Go-only API や command handler との互換性はありません。履歴は残しています。
+旧 `master` の目的を引き継ぎ、`main` から分岐した `rebuild/mediatrix` を土台として、`rebuild/daemon-v2` で常駐運用、アプリ別認可と再試行を再設計しました。旧プロトコル・YAML・コマンド実行方式とは互換性がありません。
+
+初めて使う場合は [Windows と Linux の導入手順](docs/install.md) と [設計判断・実装計画・合格条件](docs/design.md) を参照してください。
 
 ## ビルドと試験
 
-Go 1.26 系の最新セキュリティ修正版を使用してください。検証に使用した版は 1.26.7 です。
+Go 1.26 系の最新セキュリティ修正版を使用してください。検証に使用した版は 1.26.12 です。
 
 ```sh
 go build -o mediatrixd ./cmd/mediatrixd
 go build -o mediatrix ./cmd/mediatrix
 go test -race ./...
 go vet ./...
+python3 examples/verify.py ./mediatrixd
 bash examples/smoke-two-nodes.sh
 ```
 
-Windows では `.exe` を付けてビルドできます。CI は Linux / Windows の test・vet・build と Linux race / 2-node smoke を定義しています。CI 設定を置いただけでは実行済みになりません。手元の実行結果は [検証記録](docs/verification.md) を参照してください。
+Windows では `.exe` を付けてビルドできます。CI は Linux / Windows の test・vet・build と Python 2 ノード試験、Linux race / CLI smoke を定義しています。CI 設定を置いただけでは実行済みになりません。手元の実行結果は [検証記録](docs/verification.md) を参照してください。
 
 ## ローカルで試す
 
@@ -55,9 +58,9 @@ python3 examples/python-handler.py
 ## 公開契約の要点
 
 - RPC handler は登録済み numeric loopback HTTP endpoint。shell / executable を remote から起動しない
-- Peer ID allowlist + 各 service / file の ACL。空 ACL は remote deny。local API token は node 全体の operator 権限
+- Peer ID allowlist + 各 service / file の ACL。空 ACL は remote deny。管理用トークンとアプリ用トークンを分離。アプリごとにサービス名、読取、アップロードを許可
 - API は browser Origin、DNS hostname、redirect、proxy を受け付けない
-- RPC 送信開始後の自動再試行はしない。応答喪失は `outcome_unknown: true`。request ID は永続重複排除ではない
+- RPC 送信開始後の自動再試行はしない。応答喪失は `outcome_unknown: true`。呼び出し元が指定した同じサービス名と request ID の組を同じデーモンで 24 時間拒否
 - ファイルは upload により専用 content store に取り込み、SHA256 検証後にのみ提供。任意 remote path / TCP / UDP tunnel API はない
 - サービス登録、file ACL、identity は再起動で復元。DHT provider 情報は volatile な探索候補
 

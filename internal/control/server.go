@@ -210,6 +210,10 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.Err("invalid", "this endpoint does not accept query parameters"))
 		return
 	}
+	if r.URL.Path == "/v1/transfers" || strings.HasPrefix(r.URL.Path, "/v1/transfers/") {
+		s.transfers(w, r, client)
+		return
+	}
 	switch r.URL.Path {
 	case "/v1/health":
 		if !allowMethod(w, r, http.MethodGet) || !noBody(w, r) {
@@ -498,6 +502,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	s.sendFile(w, r, stream, info, key)
+}
+func (s *Server) sendFile(w http.ResponseWriter, r *http.Request, stream io.ReadCloser, info model.FileInfo, key string) {
 	if stream == nil {
 		writeError(w, model.Err("unavailable", "file stream is unavailable"))
 		return

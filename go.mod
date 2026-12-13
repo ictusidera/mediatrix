@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/ipfs/go-cid v0.6.2
+	github.com/klauspost/compress v1.20.5
 	github.com/libp2p/go-libp2p v0.50.0
 	github.com/libp2p/go-libp2p-kad-dht v0.39.2
 	github.com/multiformats/go-multiaddr v0.16.1

@@ -68,6 +68,9 @@ func (p *principal) allows(r *http.Request) bool {
 	if p.operator {
 		return true
 	}
+	if r.URL.Path == "/v1/transfers" || strings.HasPrefix(r.URL.Path, "/v1/transfers/") {
+		return len(p.policy.SendTo) > 0 || len(p.policy.ReceiveFrom) > 0
+	}
 	switch r.URL.Path {
 	case "/v1/health", "/v1/call":
 		// Check the specific service after decoding.
@@ -107,6 +110,9 @@ func (w *auditWriter) WriteHeader(status int) {
 // Only log known routes. Never log user-provided URLs, credentials or bodies.
 func (s *Server) audit(w *auditWriter, r *http.Request, p *principal, start time.Time) {
 	route := "other"
+	if r.URL.Path == "/v1/transfers" || strings.HasPrefix(r.URL.Path, "/v1/transfers/") {
+		route = "/v1/transfers"
+	}
 	switch r.URL.Path {
 	case "/v1/health", "/v1/node", "/v1/services", "/v1/call", "/v1/files", "/v1/files/access", "/v1/fetch":
 		route = r.URL.Path

@@ -35,41 +35,53 @@ type HandlerTLS struct {
 	Cert string `json:"cert_file"`
 	Key  string `json:"key_file"`
 }
+type TransferRoute struct {
+	Root string `json:"root"`
+	Peer string `json:"peer"`
+}
 type Config struct {
-	HandlerTLS       map[string]HandlerTLS `json:"handler_tls"`
-	Discovery        string                `json:"discovery"`
-	ServiceProviders map[string][]string   `json:"service_providers"`
-	FileProviders    []string              `json:"file_providers"`
-	Applications     []Application         `json:"applications"`
-	DataDir          string                `json:"data_dir"`
-	APIAddr          string                `json:"api_addr"`
-	Listen           []string              `json:"listen"`
-	Network          string                `json:"network"`
-	AllowedPeers     []string              `json:"allowed_peers"`
-	Bootstrap        []string              `json:"bootstrap"`
-	Relays           []string              `json:"relays"`
-	RelayService     bool                  `json:"relay_service"`
-	DHTServer        bool                  `json:"dht_server"`
-	Limits           Limits                `json:"limits"`
+	TransferRoutes   map[string]TransferRoute `json:"transfer_routes"`
+	Inboxes          map[string][]string      `json:"inboxes"`
+	HandlerTLS       map[string]HandlerTLS    `json:"handler_tls"`
+	Discovery        string                   `json:"discovery"`
+	ServiceProviders map[string][]string      `json:"service_providers"`
+	FileProviders    []string                 `json:"file_providers"`
+	Applications     []Application            `json:"applications"`
+	DataDir          string                   `json:"data_dir"`
+	APIAddr          string                   `json:"api_addr"`
+	Listen           []string                 `json:"listen"`
+	Network          string                   `json:"network"`
+	AllowedPeers     []string                 `json:"allowed_peers"`
+	Bootstrap        []string                 `json:"bootstrap"`
+	Relays           []string                 `json:"relays"`
+	RelayService     bool                     `json:"relay_service"`
+	DHTServer        bool                     `json:"dht_server"`
+	Limits           Limits                   `json:"limits"`
 }
 
 type Application struct {
-	Methods   map[string][]string `json:"methods"`
-	FileKeys  []string            `json:"file_keys"`
-	Name      string              `json:"name"`
-	TokenFile string              `json:"token_file"`
-	Services  []string            `json:"services"`
-	ReadFiles bool                `json:"read_files"`
-	Upload    bool                `json:"upload"`
+	Acknowledge bool                `json:"acknowledge"`
+	SendTo      []string            `json:"send_to"`
+	ReceiveFrom []string            `json:"receive_from"`
+	Methods     map[string][]string `json:"methods"`
+	FileKeys    []string            `json:"file_keys"`
+	Name        string              `json:"name"`
+	TokenFile   string              `json:"token_file"`
+	Services    []string            `json:"services"`
+	ReadFiles   bool                `json:"read_files"`
+	Upload      bool                `json:"upload"`
 }
 
 type Limits struct {
-	MaxFileBytes   int64 `json:"max_file_bytes"`
-	MaxStoreBytes  int64 `json:"max_store_bytes"`
-	MaxJSONBytes   int64 `json:"max_json_bytes"`
-	MaxConcurrent  int   `json:"max_concurrent"`
-	TimeoutSeconds int   `json:"timeout_seconds"`
-	MaxConnections int   `json:"max_connections"`
+	MaxTransferBytes int64 `json:"max_transfer_bytes"`
+	MaxInboxBytes    int64 `json:"max_inbox_bytes"`
+	TransferSeconds  int   `json:"transfer_seconds"`
+	MaxFileBytes     int64 `json:"max_file_bytes"`
+	MaxStoreBytes    int64 `json:"max_store_bytes"`
+	MaxJSONBytes     int64 `json:"max_json_bytes"`
+	MaxConcurrent    int   `json:"max_concurrent"`
+	TimeoutSeconds   int   `json:"timeout_seconds"`
+	MaxConnections   int   `json:"max_connections"`
 }
 
 func Default() Config {
@@ -77,7 +89,7 @@ func Default() Config {
 		APIAddr:      "127.0.0.1:47832",
 		Listen:       []string{"/ip4/0.0.0.0/tcp/0", "/ip4/0.0.0.0/udp/0/quic-v1"},
 		AllowedPeers: []string{}, Bootstrap: []string{}, Relays: []string{},
-		Limits: Limits{MaxFileBytes: 64 * MiB, MaxStoreBytes: 1024 * MiB, MaxJSONBytes: MiB, MaxConcurrent: 16, TimeoutSeconds: 30, MaxConnections: 64},
+		Limits: Limits{MaxTransferBytes: 4 << 30, MaxInboxBytes: 16 << 30, TransferSeconds: 900, MaxFileBytes: 64 * MiB, MaxStoreBytes: 1024 * MiB, MaxJSONBytes: MiB, MaxConcurrent: 16, TimeoutSeconds: 30, MaxConnections: 64},
 	}
 }
 
@@ -130,6 +142,12 @@ func Load(path string) (Config, error) {
 			cfg.Applications[i].TokenFile = filepath.Join(filepath.Dir(path), a.TokenFile)
 		}
 	}
+	for dest, route := range cfg.TransferRoutes {
+		if route.Root != "" && !filepath.IsAbs(route.Root) {
+			route.Root = filepath.Join(filepath.Dir(path), route.Root)
+			cfg.TransferRoutes[dest] = route
+		}
+	}
 	for name, t := range cfg.HandlerTLS {
 		for _, file := range []*string{&t.CA, &t.Cert, &t.Key} {
 			if *file != "" && !filepath.IsAbs(*file) {
@@ -164,6 +182,16 @@ func (c Config) Validate() error {
 			return errors.New("invalid application name, token_file or service list")
 		}
 		seen[a.Name] = true
+		for _, name := range a.SendTo {
+			if _, ok := c.TransferRoutes[name]; !ok {
+				return errors.New("unknown transfer route")
+			}
+		}
+		for _, name := range a.ReceiveFrom {
+			if _, ok := c.Inboxes[name]; !ok {
+				return errors.New("unknown inbox")
+			}
+		}
 		if len(a.Methods) > 128 || len(a.FileKeys) > 1024 {
 			return errors.New("application policy too large")
 		}
@@ -237,6 +265,21 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate allowed peer ID %q", raw)
 		}
 		allowed[id] = true
+	}
+	for dest, route := range c.TransferRoutes {
+		if model.ValidateService(dest) != nil || !slices.Contains(c.AllowedPeers, route.Peer) || strings.TrimSpace(route.Root) == "" {
+			return errors.New("invalid transfer route, root or peer")
+		}
+	}
+	for name, peers := range c.Inboxes {
+		if model.ValidateService(name) != nil || len(peers) == 0 {
+			return errors.New("invalid inbox")
+		}
+		for _, id := range peers {
+			if !slices.Contains(c.AllowedPeers, id) {
+				return errors.New("inbox peer not allowed")
+			}
+		}
 	}
 	switch c.Discovery {
 	case "static":
@@ -313,6 +356,9 @@ func (c Config) Validate() error {
 		}
 	}
 	l := c.Limits
+	if l.MaxTransferBytes < 1 || l.MaxTransferBytes > 1<<40 || l.MaxInboxBytes < 1 || l.MaxInboxBytes > 1<<42 || l.TransferSeconds < 1 || l.TransferSeconds > 86400 {
+		return errors.New("invalid transfer size, inbox capacity or timeout")
+	}
 	if l.MaxFileBytes < 1 || l.MaxFileBytes > 1024*MiB {
 		return errors.New("limits.max_file_bytes must be between 1 and 1073741824")
 	}

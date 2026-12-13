@@ -28,6 +28,7 @@ jobs:
       - run: go build -o ./bin/mediatrixd.exe ./cmd/mediatrixd
       - run: python examples/verify.py ./bin/mediatrixd.exe
       - run: python examples/verify.py ./bin/mediatrixd-static.exe
+      - run: python examples/transfer.py ./bin/mediatrixd-static.exe
       - name: Race tests (Linux)
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...

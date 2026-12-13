@@ -44,6 +44,7 @@ type routing interface {
 }
 
 type Node struct {
+	transfers      *transferState
 	cfg            config.Config
 	host           host.Host
 	dht            routing
@@ -101,6 +102,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		p, _ := peer.Decode(s)
 		allowed[p] = true
 		allowedS[s] = true
+	}
+	transfers, err := openTransfers(cfg)
+	if err != nil {
+		return nil, err
 	}
 	clients, err := handlerClients(cfg)
 	if err != nil {
@@ -173,12 +178,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		return nil, err
 	}
 	tr := handlerTransport(cfg)
-	n := &Node{cfg: cfg, secureHandlers: clients, host: h, dht: kd, store: st, allowed: allowed, allowedString: allowedS, known: known, log: logger, ctx: nctx, cancel: cancel, transport: tr, handler: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, slots: make(chan struct{}, cfg.Limits.MaxConcurrent), announce: make(chan struct{}, 1)}
+	n := &Node{cfg: cfg, transfers: transfers, secureHandlers: clients, host: h, dht: kd, store: st, allowed: allowed, allowedString: allowedS, known: known, log: logger, ctx: nctx, cancel: cancel, transport: tr, handler: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, slots: make(chan struct{}, cfg.Limits.MaxConcurrent), announce: make(chan struct{}, 1)}
 	for _, ai := range known {
 		h.Peerstore().AddAddrs(ai.ID, ai.Addrs, peerstore.PermanentAddrTTL)
 	}
 	h.SetStreamHandler(rpcProtocol, n.handleRPC)
 	h.SetStreamHandler(fileProtocol, n.handleFile)
+	if len(cfg.Inboxes) > 0 {
+		h.SetStreamHandler(transferProtocol, n.receiveTransfer)
+	}
 	h.SetStreamHandler(probeProtocol, n.handleProbe)
 	if kd != nil {
 		n.wg.Add(1)
@@ -233,6 +241,11 @@ func (n *Node) Info() model.NodeInfo {
 		info.Discovery = "dht"
 	}
 	n.store.Usage(&info)
+	t := n.transfers
+	t.mu.Lock()
+	info.InboxBytes, info.InboxLimit = t.used, n.cfg.Limits.MaxInboxBytes
+	info.TransferJobs, info.TransferEntries = len(t.jobs), t.entries()
+	t.mu.Unlock()
 	return info
 }
 func (n *Node) Services() []model.Service { return n.store.Services() }

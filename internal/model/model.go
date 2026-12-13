@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const Version = "0.4.0-dev"
+const Version = "0.5.0-dev"
 
 var servicePattern = regexp.MustCompile(`^service:[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$`)
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -71,6 +71,10 @@ type AccessRequest struct {
 	AllowedPeers []string `json:"allowed_peers"`
 }
 type NodeInfo struct {
+	InboxBytes       int64    `json:"inbox_bytes"`
+	InboxLimit       int64    `json:"inbox_limit"`
+	TransferJobs     int      `json:"transfer_jobs"`
+	TransferEntries  int      `json:"transfer_entries"`
 	Discovery        string   `json:"discovery"`
 	StoreBytes       int64    `json:"store_bytes"`
 	CacheBytes       int64    `json:"cache_bytes"`

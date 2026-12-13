@@ -148,8 +148,8 @@ func openTransfers(c config.Config, inspect bool) (*transferState, error) {
 				return nil, err
 			}
 			if rec.Job.Direction != "sent" || len(rec.Request.Files) == 0 || len(rec.Request.Files) > bundle.MaxFiles ||
- rec.Request.Destination != rec.Job.Destination || rec.Request.Format != rec.Job.Format || !bundle.ValidFormat(rec.Job.Format) ||
- rec.Job.ArchiveSHA256 != "" && !rec.Job.Manifest.Valid(1<<30, 1<<40) {
+				rec.Request.Destination != rec.Job.Destination || rec.Request.Format != rec.Job.Format || !bundle.ValidFormat(rec.Job.Format) ||
+				rec.Job.ArchiveSHA256 != "" && !rec.Job.Manifest.Valid(1<<30, 1<<40) {
 				return nil, errors.New("invalid outbound job")
 			}
 			switch rec.Job.Status {
@@ -364,7 +364,7 @@ func (n *Node) launch(rec jobRecord) (bundle.Job, error) {
 			if errors.As(err, &api) {
 				r.Job.Error = api.Code
 			}
-			if ctx.Err() != nil {
+			if deadline, ok := ctx.Deadline(); ctx.Err() != nil || ok && !time.Now().Before(deadline) {
 				r.Job.Error = "timeout"
 				if errors.Is(ctx.Err(), context.Canceled) {
 					r.Job.Status = "canceled"

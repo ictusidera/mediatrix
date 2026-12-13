@@ -154,3 +154,58 @@ func TestTransferFailureAndRetry(t *testing.T) {
 	}
 
 }
+
+func TestTransferTimeoutAndInterruptedHistory(t *testing.T) {
+	a, aid := testConfig(t)
+	b, bid := testConfig(t)
+	const dest = "service:documents"
+	a.AllowedPeers = []string{bid.String()}
+	b.AllowedPeers = []string{aid.String()}
+	root := t.TempDir()
+	a.TransferRoutes = map[string]config.TransferRoute{dest: {Peer: bid.String(), Root: root}}
+	a.Limits.TransferSeconds = 1
+	b.Inboxes = map[string][]string{dest: {aid.String()}}
+	bn := startNode(t, b)
+	a.Bootstrap = bn.Info().Addrs
+	an := startNode(t, a)
+	access := bundle.Access{Operator: true, Name: "operator"}
+	req := bundle.Request{Destination: dest, RequestID: "timed", Format: "tar.zst", Files: []bundle.Source{{ID: "item", Path: "input"}}}
+	if err := os.WriteFile(filepath.Join(root, "input"), []byte("some bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Accept a stream but never grant permission to send bytes.
+	bn.host.SetStreamHandler(transferProtocol, func(s network.Stream) {
+		defer s.Close()
+		s.SetDeadline(time.Now().Add(5 * time.Second))
+		io.Copy(io.Discard, s)
+	})
+	j, err := an.StartTransfer(access, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(6 * time.Second); ; {
+		j, err = an.Transfer(access, j.TransferID)
+		if err != nil || time.Now().After(deadline) {
+			t.Fatal(j, err)
+		}
+		if j.Status == "failed" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if j.Error != "timeout" || len(bn.Transfers(access)) != 0 {
+		t.Fatal(j)
+	}
+	an.Close()
+	// A process exit while sending leaves the last persisted record in sending.
+	rec := an.transfers.jobs[j.TransferID]
+	rec.Job.Status = "sending"
+	if err = an.transfers.save(rec); err != nil {
+		t.Fatal(err)
+	}
+	restarted := startNode(t, a)
+	restored, err := restarted.Transfer(access, j.TransferID)
+	if err != nil || restored.Status != "interrupted" {
+		t.Fatal(restored, err)
+	}
+}

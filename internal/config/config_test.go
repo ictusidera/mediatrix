@@ -181,3 +181,28 @@ func TestRejectNonCanonicalPeerID(t *testing.T) {
 		t.Fatalf("noncanonical peer accepted: %v", err)
 	}
 }
+
+func TestStaticProviderPolicy(t *testing.T) {
+	c := validConfig()
+	id := newPeer(t)
+	c.AllowedPeers = []string{id}
+	c.ServiceProviders = map[string][]string{"service:test": {id}}
+	if c.Validate() == nil {
+		t.Fatal("ignored policy without static mode")
+	}
+	c.Discovery = "static"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.DHTServer = true
+	if c.Validate() == nil {
+		t.Fatal("contradictory DHT settings")
+	}
+	c.DHTServer = false
+	for _, ids := range [][]string{{id, id}, {newPeer(t)}, {"bad"}} {
+		c.FileProviders = ids
+		if c.Validate() == nil {
+			t.Fatal("invalid provider accepted")
+		}
+	}
+}

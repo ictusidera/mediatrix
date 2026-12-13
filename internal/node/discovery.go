@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"crypto/sha256"
+	"iter"
 	"sort"
 	"time"
 
@@ -74,73 +75,95 @@ func (n *Node) discoveryLoop() {
 				}
 			}
 		}
-		_ = n.dht.Bootstrap(ctx)
+		if err := n.dht.Bootstrap(ctx); err != nil {
+			n.log.Warn("DHT bootstrap failed")
+		}
+		failed := 0
 		// Provider records reveal key/provider metadata to trusted DHT routers.
 		for _, svc := range n.store.Services() {
 			if len(svc.AllowedPeers) > 0 && ctx.Err() == nil {
-				_ = n.dht.Provide(ctx, n.keyCID(svc.Name), true)
+				if err := n.dht.Provide(ctx, n.keyCID(svc.Name), true); err != nil {
+					failed++
+				}
 			}
 		}
 		for _, f := range n.store.Files() {
 			if len(f.AllowedPeers) > 0 && ctx.Err() == nil {
-				_ = n.dht.Provide(ctx, n.keyCID(f.Key), true)
+				if err := n.dht.Provide(ctx, n.keyCID(f.Key), true); err != nil {
+					failed++
+				}
 			}
+		}
+		if failed > 0 || ctx.Err() != nil {
+			n.log.Warn("DHT advertisement incomplete", "failed", failed, "interrupted", ctx.Err() != nil)
 		}
 		cancel()
 	}
 }
 
-// providers checks trusted direct peers first and uses private DHT discovery for
-// peers not already known. A probe never grants authority to perform an RPC.
-func (n *Node) providers(ctx context.Context, key string) []peer.AddrInfo {
-	found := []peer.AddrInfo{}
-	seen := map[peer.ID]bool{}
-	try := func(ai peer.AddrInfo) {
-		if seen[ai.ID] || !n.allowed[ai.ID] || ai.ID == n.host.ID() {
+// Probe lazily so a healthy first choice adds no wait for slower peers.
+// Consumers may advance only when safe (never after starting an RPC write).
+func (n *Node) providers(ctx context.Context, key string) iter.Seq[peer.AddrInfo] {
+	return func(yield func(peer.AddrInfo) bool) {
+		seen := map[peer.ID]bool{}
+		try := func(ai peer.AddrInfo) bool {
+			if ctx.Err() != nil {
+				return false
+			}
+			if seen[ai.ID] || !n.allowed[ai.ID] || ai.ID == n.host.ID() {
+				return true
+			}
+			seen[ai.ID] = true
+			if !n.probe(ctx, ai, key) {
+				return true
+			}
+			return yield(ai)
+		}
+		if n.cfg.Discovery == "static" {
+			ids := n.cfg.ServiceProviders[key]
+			if _, err := model.FileDigest(key); err == nil {
+				ids = n.cfg.FileProviders
+			}
+			for _, raw := range ids {
+				id, _ := peer.Decode(raw)
+				if !try(n.host.Peerstore().PeerInfo(id)) {
+					return
+				}
+			}
 			return
 		}
-		seen[ai.ID] = true
-		pc, cancel := context.WithTimeout(ctx, 2*time.Second)
+		peers := append([]peer.AddrInfo{}, n.known...)
+		for _, id := range n.host.Network().Peers() {
+			peers = append(peers, n.host.Peerstore().PeerInfo(id))
+		}
+		sort.Slice(peers, func(i, j int) bool { return peers[i].ID.String() < peers[j].ID.String() })
+		for _, ai := range peers {
+			if !try(ai) {
+				return
+			}
+		}
+		dc, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		if n.host.Connect(pc, ai) != nil {
-			return
-		}
-		s, e := n.host.NewStream(network.WithAllowLimitedConn(pc, "mediatrix"), ai.ID, probeProtocol)
-		if e != nil {
-			return
-		}
-		defer s.Close()
-		stop := bindStream(pc, s)
-		defer stop()
-		if writeFrame(s, probeRequest{Key: key}, n.cfg.Limits.MaxJSONBytes) != nil {
-			return
-		}
-		var r probeResponse
-		if readFrame(s, &r, n.cfg.Limits.MaxJSONBytes) == nil && r.Available {
-			found = append(found, ai)
+		for ai := range n.dht.FindProvidersAsync(dc, n.keyCID(key), 16) {
+			if !try(ai) {
+				return
+			}
 		}
 	}
-	peers := append([]peer.AddrInfo{}, n.known...)
-	for _, p := range n.host.Network().Peers() {
-		peers = append(peers, n.host.Peerstore().PeerInfo(p))
-	}
-	sort.Slice(peers, func(i, j int) bool { return peers[i].ID.String() < peers[j].ID.String() })
-	for _, ai := range peers {
-		if ctx.Err() != nil {
-			break
-		}
-		try(ai)
-		if len(found) > 0 {
-			return found
-		}
-	}
-	dc, cancel := context.WithTimeout(ctx, 3*time.Second)
+}
+func (n *Node) probe(ctx context.Context, ai peer.AddrInfo, key string) bool {
+	pc, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	for ai := range n.dht.FindProvidersAsync(dc, n.keyCID(key), 16) {
-		try(ai)
-		if len(found) > 0 {
-			break
-		}
+	if n.host.Connect(pc, ai) != nil {
+		return false
 	}
-	return found
+	s, err := n.host.NewStream(network.WithAllowLimitedConn(pc, "mediatrix"), ai.ID, probeProtocol)
+	if err != nil {
+		return false
+	}
+	defer s.Close()
+	stop := bindStream(pc, s)
+	defer stop()
+	var r probeResponse
+	return writeFrame(s, probeRequest{Key: key}, n.cfg.Limits.MaxJSONBytes) == nil && readFrame(s, &r, n.cfg.Limits.MaxJSONBytes) == nil && r.Available
 }

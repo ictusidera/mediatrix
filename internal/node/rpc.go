@@ -79,14 +79,14 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 		}
 		return nil
 	}
-	if _, ok := n.store.GetService(req.Service); ok {
+	if _, ok := n.store.GetService(req.Service); ok && len(n.cfg.ServiceProviders[req.Service]) == 0 {
 		if err := reserve(); err != nil {
 			return response, err
 		}
 		return n.invoke(ctx, n.host.ID().String(), req)
 	}
 	providers := n.providers(ctx, req.Service)
-	for _, p := range providers {
+	for p := range providers {
 		if err := ctx.Err(); err != nil {
 			return response, timeoutError(err, false)
 		}

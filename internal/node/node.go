@@ -142,20 +142,25 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		return nil, err
 	}
 	nctx, cancel := context.WithCancel(ctx)
-	mode := dht.ModeClient
-	if cfg.DHTServer {
-		mode = dht.ModeServer
-	}
-	kd, err := dht.New(nctx, h, dht.Mode(mode), dht.ProtocolPrefix(protocol.ID("/mediatrix/"+cfg.Network)), dht.DisableValues(), dht.ProviderStore(newProviderStore(allowed, h.ID())), dht.QueryFilter(func(_ any, ai peer.AddrInfo) bool { return allowed[ai.ID] }), dht.RoutingTableFilter(func(_ any, p peer.ID) bool { return allowed[p] }))
-	if err != nil {
-		cancel()
-		_ = h.Close()
-		return nil, err
+	var kd *dht.IpfsDHT
+	if cfg.Discovery != "static" {
+		mode := dht.ModeClient
+		if cfg.DHTServer {
+			mode = dht.ModeServer
+		}
+		kd, err = dht.New(nctx, h, dht.Mode(mode), dht.ProtocolPrefix(protocol.ID("/mediatrix/"+cfg.Network)), dht.DisableValues(), dht.ProviderStore(newProviderStore(allowed, h.ID())), dht.QueryFilter(func(_ any, ai peer.AddrInfo) bool { return allowed[ai.ID] }), dht.RoutingTableFilter(func(_ any, p peer.ID) bool { return allowed[p] }))
+		if err != nil {
+			cancel()
+			_ = h.Close()
+			return nil, err
+		}
 	}
 	known, err := parseAddrs(append(append([]string{}, cfg.Bootstrap...), cfg.Relays...))
 	if err != nil {
 		cancel()
-		_ = kd.Close()
+		if kd != nil {
+			_ = kd.Close()
+		}
 		_ = h.Close()
 		return nil, err
 	}
@@ -167,8 +172,10 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 	h.SetStreamHandler(rpcProtocol, n.handleRPC)
 	h.SetStreamHandler(fileProtocol, n.handleFile)
 	h.SetStreamHandler(probeProtocol, n.handleProbe)
-	n.wg.Add(1)
-	go n.discoveryLoop()
+	if kd != nil {
+		n.wg.Add(1)
+		go n.discoveryLoop()
+	}
 	success = true
 	return n, nil
 }
@@ -193,7 +200,10 @@ func (n *Node) Close() error {
 		n.closing = true
 		n.lifecycle.Unlock()
 		n.cancel()
-		n.closeErr = errors.Join(n.dht.Close(), n.host.Close())
+		if n.dht != nil {
+			n.closeErr = n.dht.Close()
+		}
+		n.closeErr = errors.Join(n.closeErr, n.host.Close())
 		n.wg.Wait()
 		n.active.Wait()
 		n.transport.CloseIdleConnections()
@@ -233,6 +243,9 @@ func (n *Node) DeleteService(ctx context.Context, name string) error {
 	return n.store.DeleteService(name)
 }
 func (n *Node) scheduleAnnounce() {
+	if n.dht == nil {
+		return
+	}
 	select {
 	case n.announce <- struct{}{}:
 	default:

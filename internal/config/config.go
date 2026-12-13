@@ -30,17 +30,20 @@ const (
 // Config contains no public discovery defaults. An empty AllowedPeers list is
 // local-only: the node must reject all inbound and outbound remote peers.
 type Config struct {
-	Applications []Application `json:"applications"`
-	DataDir      string        `json:"data_dir"`
-	APIAddr      string        `json:"api_addr"`
-	Listen       []string      `json:"listen"`
-	Network      string        `json:"network"`
-	AllowedPeers []string      `json:"allowed_peers"`
-	Bootstrap    []string      `json:"bootstrap"`
-	Relays       []string      `json:"relays"`
-	RelayService bool          `json:"relay_service"`
-	DHTServer    bool          `json:"dht_server"`
-	Limits       Limits        `json:"limits"`
+	Discovery        string              `json:"discovery"`
+	ServiceProviders map[string][]string `json:"service_providers"`
+	FileProviders    []string            `json:"file_providers"`
+	Applications     []Application       `json:"applications"`
+	DataDir          string              `json:"data_dir"`
+	APIAddr          string              `json:"api_addr"`
+	Listen           []string            `json:"listen"`
+	Network          string              `json:"network"`
+	AllowedPeers     []string            `json:"allowed_peers"`
+	Bootstrap        []string            `json:"bootstrap"`
+	Relays           []string            `json:"relays"`
+	RelayService     bool                `json:"relay_service"`
+	DHTServer        bool                `json:"dht_server"`
+	Limits           Limits              `json:"limits"`
 }
 
 type Application struct {
@@ -188,6 +191,43 @@ func (c Config) Validate() error {
 			return fmt.Errorf("duplicate allowed peer ID %q", raw)
 		}
 		allowed[id] = true
+	}
+	switch c.Discovery {
+	case "static":
+		if c.DHTServer {
+			return errors.New("static discovery cannot enable dht_server")
+		}
+	case "", "dht":
+		if c.ServiceProviders != nil || c.FileProviders != nil {
+			return errors.New("provider lists require static discovery")
+		}
+	default:
+		return errors.New("discovery must be static or dht")
+	}
+	checkProviders := func(ids []string) error {
+		seen := map[peer.ID]bool{}
+		for _, raw := range ids {
+			id, err := peer.Decode(raw)
+			if err != nil || raw != id.String() || !allowed[id] || seen[id] {
+				return errors.New("providers must be unique canonical allowed peer IDs")
+			}
+			seen[id] = true
+		}
+		return nil
+	}
+	if err := checkProviders(c.FileProviders); err != nil {
+		return err
+	}
+	for service, ids := range c.ServiceProviders {
+		if err := model.ValidateService(service); err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return errors.New("service provider list must not be empty")
+		}
+		if err := checkProviders(ids); err != nil {
+			return err
+		}
 	}
 	for kind, addrs := range map[string][]string{"bootstrap": c.Bootstrap, "relays": c.Relays} {
 		if len(addrs) > MaxPeers {

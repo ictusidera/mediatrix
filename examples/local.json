@@ -8,7 +8,9 @@
   "bootstrap": [],
   "relays": [],
   "relay_service": false,
-  "dht_server": false,
+  "discovery": "static",
+  "service_providers": {},
+  "file_providers": [],
   "limits": {
     "max_file_bytes": 67108864,
     "max_store_bytes": 1073741824,

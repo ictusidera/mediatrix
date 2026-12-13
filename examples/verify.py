@@ -33,7 +33,7 @@ class Node:
             f.write(self.app)
         self.config = {
             "data_dir": "data", "api_addr": "127.0.0.1:0", "network": "verify",
-            "listen": ["/ip4/127.0.0.1/tcp/0"], "dht_server": True,
+            "listen": ["/ip4/127.0.0.1/tcp/0"], "discovery": "static",
             "applications": [{"name": "test", "token_file": "app.token",
                               "services": ["service:demo"], "read_files": True}]
         }
@@ -91,6 +91,8 @@ def verify(root, stack):
     aid, bid = a.info["peer_id"], b.info["peer_id"]
     a.config["allowed_peers"] = [bid]
     b.config["allowed_peers"] = [aid]
+    b.config["service_providers"] = {"service:demo": [aid]}
+    b.config["file_providers"] = [aid]
     a.start(stack)
     b.config["bootstrap"] = a.info["addrs"]
     b.start(stack)

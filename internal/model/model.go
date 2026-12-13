@@ -34,6 +34,7 @@ type Service struct {
 	AllowedPeers []string `json:"allowed_peers"`
 }
 type FileInfo struct {
+	Cache        bool     `json:"cache,omitempty"`
 	Key          string   `json:"key"`
 	Size         int64    `json:"size"`
 	AllowedPeers []string `json:"allowed_peers"`

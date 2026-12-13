@@ -4,7 +4,7 @@
 
 Mediatrix は自分が管理するノードのための transport / daemon です。peer ID は libp2p の認証済み secure connection に結び付きます。allowlist 以外とは接続せず、各 RPC/file の ACL はそれとは別に検査します。暗号化は libp2p transport の Noise/TLS に任せ、独自暗号は実装しません。
 
-allowed_peers は、その peer が任意の論理 service 名を提供・広告することも信頼します。service ACL は inbound caller の権限であり、service 名の所有者を固定する provider pinning ではありません。侵害された許可 node が別 service を名乗ることは防げないため、互いに信頼する管理ドメインに限定してください。
+管理 DHT モードでは allowed_peers は、その peer が任意の論理 service 名を提供・広告することも信頼します。service ACL は inbound caller の権限であり、service 名の所有者を固定する provider pinning ではありません。侵害された許可 node が別 service を名乗ることは防げないため、互いに信頼する管理ドメインに限定してください。
 
 管理用 API token を持つプログラムは、登録・ACL変更・file読み出しができる operator です。同一 OS account の悪意あるプロセスや管理者を隔離しません。handler は localhost の他サービスと同様の OS 信頼境界です。handler に独立した署名/tokenを付ける仕組みはなく、他 local process が handler に直接 POST して caller_peer を偽装できるため、handler の副作用の権限判断はこの境界を理解して設計してください。
 
@@ -13,6 +13,24 @@ handler URL は http + numeric loopback + explicit port のみです。userinfo/
 `network` は DHT の protocol namespace と key 導出に使用します。秘密鍵でも PSK でもありません。application protocol の権限は peer allowlist と ACL で決まります。同じ peer を複数 network に許可すれば、それだけで強い tenant 隔離にはなりません。
 
 DHT provider metadata は per-service ACL と同じ秘密性を持ちません。trusted routing peer は論理鍵を推測して provider の存在を照会できます。probe/RPC/file API は非許可の場合と未存在の場合を同じ unavailable/not_found として返します。機密 service 名を隠すための private discovery はこの版では提供しません。
+
+## 静的探索
+
+新規環境では examples/local.json と同じく次の各項目を設定します。例の A と B は実際の Peer ID に置換してください。
+
+```json
+{
+  "discovery": "static",
+  "allowed_peers": ["A", "B"],
+  "bootstrap": ["/ip4/192.0.2.1/tcp/4001/p2p/A", "/ip4/192.0.2.2/tcp/4001/p2p/B"],
+  "service_providers": {"service:demo": ["A", "B"]},
+  "file_providers": ["B", "A"]
+}
+```
+
+- static では DHT の生成・広告・検索を停止します。dht_server=true は禁止。bootstrap と relays は接続経路です。サービス名とファイルキーの照会は指定した提供元に限ります。サービスごとの指定があればローカルの同名サービスより優先し、未指定の名前はローカル登録だけが対象です。手元の検証済みファイルは優先されます。受信側は従来通り ACL で許可します。
+- 記載順に各最大 2 秒で照会します。全体期限を使い切る場合があるので候補は絞ってください。RPC は送信開始前だけ、ファイルは受信失敗や内容不一致でも次の候補に切り替えます。
+- 既存設定を維持するため、discovery 省略時と dht 指定時は旧来の管理 DHT と既知の全許可ピアへの照会を使います。両モードでは提供元リストを指定できません。DHT を使う場合はすべての許可ピアをサービス提供元として信頼する必要があります。静的構成でもバイナリには DHT の依存が残ります。
 
 ## 主な設定
 
@@ -57,7 +75,7 @@ public bootstrap / relay への暗黙接続、UPnP port mapping はしません�
 
 ## ファイルと永続化
 
-`registry.json` は desired service registration / file ACL を保存します。`blobs/<sha256>` は immutable な取り込み済み bytes です。upload 後に元ファイルが変化しても配信内容は変わりません。fetch は検証後に cache へ保存され、remote への再公開は default deny。ACL の取り消しは既に取得済みの別 node のコピーを回収しません。転送再開/resume、chunk dedupe、自動GC/オンライン file delete は未実装です。容量不足はエラーになります。
+`registry.json` は desired service registration / file ACL を保存します。`blobs/<sha256>` は immutable な取り込み済み bytes です。upload 後に元ファイルが変化しても配信内容は変わりません。新規の fetch は検証後に cache へ保存され、remote への再公開は default deny。キャッシュが同じ長さで破損した場合は再 fetch で検証済みの本体に置換します。一時領域に同量の空きが必要です。既存版のファイル、アップロードされた本体、共有を許可したファイルは正本として扱い、自動置換しません。ACL の取り消しは既に取得済みの別 node のコピーを回収しません。転送再開/resume、chunk dedupe、自動GC/オンライン file delete は未実装です。容量不足はエラーになります。
 
 data directory は専用 account のローカル disk に置き、NFS/共有ディレクトリは使わないでください。Unix は0700/0600、Windows は owner-only NTFS ACLを operator が設定します。Go の mode bits は Windows DACL の検証を保証しません。`--token-file` の Unix private permissions は検査しますが Windows ではACLの運用が必要です。
 

@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"github.com/ictusidera/mediatrix/internal/model"
+	"github.com/ictusidera/mediatrix/internal/store"
 	"github.com/libp2p/go-libp2p/core/network"
 )
 
@@ -64,16 +65,22 @@ func (n *Node) Fetch(ctx context.Context, req model.FetchRequest) (model.FileInf
 	defer cancel()
 	stop := context.AfterFunc(n.ctx, cancel)
 	defer stop()
-	if _, ok := n.store.GetFile(req.Key); ok {
+	var last error
+	if entry, ok := n.store.GetFile(req.Key); ok {
 		f, info, err := n.store.OpenFile(ctx, req.Key)
 		if err == nil {
 			_ = f.Close()
 		}
-		return info, storageError(err)
+		if !entry.Cache || !errors.Is(err, store.ErrCorrupt) {
+			return info, storageError(err)
+		}
+		last = storageError(err)
+		n.log.Warn("cache verification failed, requesting another copy")
 	}
-	for _, p := range n.providers(ctx, req.Key) {
+	for p := range n.providers(ctx, req.Key) {
 		s, err := n.host.NewStream(network.WithAllowLimitedConn(ctx, "mediatrix"), p.ID, fileProtocol)
 		if err != nil {
+			last = model.Err("unavailable", "file provider unavailable")
 			continue
 		}
 		unbind := bindStream(ctx, s)
@@ -98,12 +105,19 @@ func (n *Node) Fetch(ctx context.Context, req model.FetchRequest) (model.FileInf
 		unbind()
 		_ = s.Close()
 		if err != nil {
-			return model.FileInfo{}, storageError(err)
+			if errors.Is(err, store.ErrStoreFull) || errors.Is(err, store.ErrClosed) || errors.Is(err, store.ErrTooLarge) || errors.Is(err, store.ErrCorrupt) {
+				return model.FileInfo{}, storageError(err)
+			}
+			last = storageError(err)
+			continue
 		}
 		return info, nil
 	}
 	if ctx.Err() != nil {
 		return model.FileInfo{}, timeoutError(ctx.Err(), false)
+	}
+	if last != nil {
+		return model.FileInfo{}, last
 	}
 	return model.FileInfo{}, model.Err("not_found", "no reachable authorized provider")
 }

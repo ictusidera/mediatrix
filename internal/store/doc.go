@@ -12,7 +12,8 @@
 // portable Go checks do not prevent a malicious same-account process from
 // replacing files or directories after a check. Do not use a shared directory,
 // a network filesystem, or a filesystem without same-directory atomic rename.
-// Immutable means the daemon never rewrites committed blob content; it does not
+// Only damaged private caches may be replaced with verified identical-key
+// content. The daemon does not
 // protect files from the owner or a privileged process editing them externally.
 // OpenFile hashes a descriptor using bounded memory before returning it, then
 // serves that same descriptor. External writers violate the private-directory

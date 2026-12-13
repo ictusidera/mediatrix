@@ -390,6 +390,22 @@ func TestDHTDiscoveryThroughManagedRouter(t *testing.T) {
 	if e := an.dht.Provide(ctx, an.keyCID("service:echo"), true); e != nil {
 		t.Fatal(e)
 	}
+	// Provide sends an asynchronous message. Wait for the router (not the
+	// caller) to receive it before exercising lookup and a single RPC.
+	for {
+		records, err := router.dht.ProviderStore().GetProviders(ctx, an.keyCID("service:echo").Hash())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) > 0 && records[0].ID == aid {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("router never received advertisement")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 	resp, e := bn.Call(ctx, call())
 	if e != nil || resp.Error != nil {
 		t.Fatalf("DHT call failed: %+v %v", resp, e)
@@ -449,6 +465,9 @@ func TestLostResponseDoesNotTrySecondProvider(t *testing.T) {
 	c.AllowedPeers = []string{aid.String(), bid.String()}
 	an, bn := startNode(t, a), startNode(t, b)
 	c.Bootstrap = append(an.Info().Addrs, bn.Info().Addrs...)
+	c.Discovery = "static"
+	c.DHTServer = false
+	c.ServiceProviders = map[string][]string{"service:echo": {min(aid.String(), bid.String()), max(aid.String(), bid.String())}}
 	cn := startNode(t, c)
 	srv := echoServer(t)
 	register(t, an, srv.URL, []string{cid.String()})

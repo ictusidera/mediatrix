@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/url"
 	"os"
@@ -166,6 +167,9 @@ func open(dir string, maxFile, maxStore int64, inspect bool) (_ *Store, err erro
 			if err = validatePeers(info.AllowedPeers); err != nil {
 				return nil, err
 			}
+			if info.Cache && len(info.AllowedPeers) > 0 {
+				return nil, errors.New("shared files cannot be disposable cache entries")
+			}
 			if info.Size < 0 || info.Size > maxFile {
 				return nil, errors.New("registry file exceeds size limit")
 			}
@@ -319,6 +323,9 @@ func (s *Store) SetFileAccess(key string, peers []string) error {
 		return ErrNotFound
 	}
 	info.AllowedPeers = peers
+	if len(peers) > 0 {
+		info.Cache = false
+	}
 	next := make(map[string]model.FileInfo, len(s.files))
 	for k, v := range s.files {
 		next[k] = v
@@ -356,7 +363,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 		s.mu.RUnlock()
 		return model.FileInfo{}, ErrClosed
 	}
-	_, known := s.files[wantKey]
+	current, known := s.files[wantKey]
 	budget := s.maxStore - s.total
 	s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
@@ -364,7 +371,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 	}
 	var tmp *os.File
 	var err error
-	if !known {
+	if !known || current.Cache {
 		tmp, err = os.CreateTemp(s.blobs, ".upload-")
 		if err != nil {
 			return model.FileInfo{}, err
@@ -438,10 +445,42 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 	if info, exists := s.files[key]; exists {
 		f, e := s.openVerified(ctx, info)
 		if e != nil {
-			return model.FileInfo{}, e
+			// Only a verified, unshared cache entry is replaceable by a fetch.
+			// Compare again under the lock in case an ACL change promoted it.
+			if !info.Cache || len(info.AllowedPeers) != 0 || !errors.Is(e, ErrCorrupt) || wantKey != key || size != info.Size {
+				return model.FileInfo{}, e
+			}
+			if tmp == nil || staged != size {
+				return model.FileInfo{}, ErrStoreFull
+			}
+			if err = tmp.Sync(); err != nil {
+				return model.FileInfo{}, err
+			}
+			if err = tmp.Close(); err != nil {
+				return model.FileInfo{}, err
+			}
+			if err = ctx.Err(); err != nil {
+				return model.FileInfo{}, err
+			}
+			if err = os.Rename(tmp.Name(), s.blobPath(key)); err != nil {
+				return model.FileInfo{}, err
+			}
+			if err = platform.SyncDirectory(s.blobs); err != nil {
+				return model.FileInfo{}, err
+			}
+			return copyFile(info), nil
 		}
 		if e = f.Close(); e != nil {
 			return model.FileInfo{}, e
+		}
+		if wantKey == "" && info.Cache {
+			info.Cache = false
+			next := maps.Clone(s.files)
+			next[key] = info
+			if err = s.persist(s.services, next); err != nil {
+				return model.FileInfo{}, err
+			}
+			s.files = next
 		}
 		return copyFile(info), nil
 	}
@@ -478,7 +517,7 @@ func (s *Store) Put(ctx context.Context, r io.Reader, wantKey string) (model.Fil
 	if err = ctx.Err(); err != nil {
 		return model.FileInfo{}, err
 	}
-	info := model.FileInfo{Key: key, Size: size, AllowedPeers: []string{}}
+	info := model.FileInfo{Cache: wantKey != "", Key: key, Size: size, AllowedPeers: []string{}}
 	next := make(map[string]model.FileInfo, len(s.files)+1)
 	for k, v := range s.files {
 		next[k] = v

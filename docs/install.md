@@ -98,7 +98,7 @@ Get-Content "$dir\mediatrix-data\daemon.log" -Tail 20
 
 ## アプリからの利用
 
-1. 管理者は両ノードの `node` 出力で Peer ID を確認し、相互に `allowed_peers` に登録します。同じ `network` を設定し、提供側の `listen` を固定ポートにします。例は `["/ip4/0.0.0.0/tcp/4001"]` です。利用側の `bootstrap` に `/ip4/提供側の到達可能なIP/tcp/4001/p2p/提供側のPeerID` を設定します。ファイアウォールは管理ノードからの通信だけを許可します。ローカル API はループバックに保ちます。
+1. 管理者は両ノードの `node` 出力で Peer ID を確認し、相互に `allowed_peers` に登録します。同じ `network` を設定し、提供側の `listen` を固定ポートにします。例は `["/ip4/0.0.0.0/tcp/4001"]` です。利用側の `bootstrap` に `/ip4/提供側の到達可能なIP/tcp/4001/p2p/提供側のPeerID` を設定します。静的探索では利用側の `service_providers` に `{"service:demo":["提供側のPeerID"]}`、`file_providers` に `["提供側のPeerID"]` を設定してください。ファイアウォールは管理ノードからの通信だけを許可します。ローカル API はループバックに保ちます。
 2. 利用側の設定に下記の例を使って既存の `applications` 配列を置き換えます。設定ファイルと同じディレクトリに、管理用とは別の乱数で `report.token` を作成します。Linux ではデーモン所有の 0600 にします。対象アプリにはその値だけを別途安全に配布します。管理用トークンは渡しません。
 3. 両デーモンを再起動します。提供側で `python examples/python-handler.py --port 9000` を起動し、管理 CLI で `register-service --name service:demo --url http://127.0.0.1:9000/rpc --allow-peer 利用側のPeerID` を実行します。ハンドラーの起動と監視はアプリ側で行います。
 4. 利用側でアプリのトークンを使い、[HTTP API](api.md) へアクセスします。2 台の設定生成から RPC、ファイル取得、再起動までの実行例は [verify.py](../examples/verify.py) です。

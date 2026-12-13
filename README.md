@@ -1,6 +1,6 @@
 # Mediatrix
 
-利用者が管理する Windows / Linux ノード間で、論理サービス名による RPC と SHA256 ファイル転送を提供する常駐 daemon です。各言語のアプリは認証付き loopback HTTP/JSON API を使います。ネットワークは Go/libp2p の TCP、QUIC、明示的な circuit relay v2 と専用 Kad-DHT です。
+利用者が管理する Windows / Linux ノード間で、論理サービス名による RPC と SHA256 ファイル転送を提供する常駐 daemon です。各言語のアプリは認証付き loopback HTTP/JSON API を使います。ネットワークは Go/libp2p の TCP、QUIC、明示的な circuit relay v2 に対応し、新規構成は提供元を固定した静的探索が標準 です。
 
 旧 `master` の目的を引き継ぎ、`main` から分岐した `rebuild/mediatrix` を土台として、`rebuild/daemon-v2` で常駐運用、アプリ別認可と再試行を再設計しました。旧プロトコル・YAML・コマンド実行方式とは互換性がありません。
 
@@ -50,7 +50,7 @@ python3 examples/python-handler.py
 ## 2 台以上で使う
 
 1. 各 daemon を empty allowlist で一度起動し、`mediatrix node` の `peer_id` と到達可能な `addrs` を交換する
-2. 各設定の `allowed_peers` に信頼する相手の canonical peer ID を入れ、`bootstrap` に管理ノードの到達可能な `/.../p2p/<peer-id>` address を指定して再起動する
+2. 各設定の `allowed_peers` に信頼する相手の canonical peer ID を入れ、`bootstrap` に管理ノードの到達可能な `/.../p2p/<peer-id>` address を指定する。静的探索では [提供元の設定](docs/operations.md#静的探索) も行い再起動する
 3. service 登録時の `--allow-peer`、ファイルアップロード後の `grant-file --allow-peer` で相手の権限を明示する
 4. 呼び出し側アプリは相手の IP を扱わず、daemon に `service:<name>` または `file:sha256:<digest>` を渡す
 

@@ -37,6 +37,16 @@ func serve(ctx context.Context, args []string, out io.Writer, logger *slog.Logge
 	path := fs.String("config", "", "required JSON configuration file")
 	tokenFile := fs.String("token-file", "", "private API token file (otherwise MEDIATRIX_API_TOKEN)")
 	logPath := fs.String("log-file", "", "append JSON logs to a private file instead of stderr")
+	mode := ""
+	for _, name := range []string{"init", "migrate", "check"} {
+		fs.BoolFunc(name, "offline store "+name, func(value string) error {
+			if mode != "" || value != "true" {
+				return errors.New("select one maintenance operation")
+			}
+			mode = name
+			return nil
+		})
+	}
 	version := fs.Bool("version", false, "print version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -69,6 +79,13 @@ func serve(ctx context.Context, args []string, out io.Writer, logger *slog.Logge
 	}
 	cfg, err := config.Load(*path)
 	if err != nil {
+		return err
+	}
+	if mode != "" {
+		id, err := node.Maintenance(ctx, cfg, mode)
+		if err == nil {
+			logger.Info("store maintenance complete", "operation", mode, "peer_id", id.String())
+		}
 		return err
 	}
 	token, err := config.LoadToken(*tokenFile)

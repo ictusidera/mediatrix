@@ -2,6 +2,12 @@
 
 Go 1.26 系と Python 3.10 以降を使います。以下はリポジトリ直下から実行します。Python は試験とサンプル用です。旧 master の YAML、SQLite、秘密鍵は直接読み込めません。新しいデータ領域を用意し、公開先とサービスを再登録してください。
 
+## データ領域の準備と移行
+
+- 新規作成は空の専用ディレクトリで一度だけ `mediatrixd --config node.json --init` を実行します。通常起動では鍵や DB を再作成しません。
+- faf9f74 の既存環境は全ノードを停止し、各 data_dir 全体と設定、秘密情報を同一世代でバックアップしてください。必ずそのノード自身の鍵・履歴 DB・台帳・blobs が揃っていることを確認してから `mediatrixd --config node.json --migrate` を実行します。識別情報のない旧形式では元の組み合わせを証明できません。旧バイナリに戻す場合は停止後に移行前の一式を復元し、その後の更新結果を業務側と突合します。
+- 停止中の `mediatrixd --config node.json --check` は読み取り専用で、鍵から得た Peer ID と台帳・DB の紐付け、全登録ファイルの長さと SHA-256、未参照の本体の有無を検査します。同一 Peer ID の古い世代への巻き戻しは検出できません。バックアップの世代とチェックサムも別途管理してください。検査時にログファイル出力は指定しないでください。
+
 ## Linux
 
 ```sh
@@ -44,6 +50,7 @@ WantedBy=multi-user.target
 ```
 
 ```sh
+sudo -u mediatrix /usr/local/bin/mediatrixd --config /etc/mediatrix/node.json --init
 sudo systemctl daemon-reload
 sudo systemctl enable --now mediatrix
 sudo -u mediatrix /usr/local/bin/mediatrix --token-file /etc/mediatrix/operator.token node
@@ -75,6 +82,8 @@ $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 $rng.GetBytes($bytes)
 $rng.Dispose()
 [IO.File]::WriteAllText("$dir\operator.token", [Convert]::ToBase64String($bytes))
+& "$dir\mediatrixd.exe" --config "$dir\node.json" --init
+if ($LASTEXITCODE -ne 0) { throw 'Initialization failed' }
 $command = "$dir\mediatrixd.exe --config $dir\node.json --token-file $dir\operator.token --log-file $dir\mediatrix-data\daemon.log"
 sc.exe create Mediatrix binPath= $command start= auto obj= 'NT SERVICE\Mediatrix'
 if ($LASTEXITCODE -ne 0) { throw 'Service creation failed' }

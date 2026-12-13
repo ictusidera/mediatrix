@@ -57,6 +57,7 @@ PY
   echo "node startup timed out" >&2
   return 1
 }
+for name in a b; do "$DAEMON" --config "$TMP/$name.json" --init; done
 start_node a; A_PID=$NODE_PID
 start_node b; B_PID=$NODE_PID
 kill "$A_PID" "$B_PID"

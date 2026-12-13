@@ -25,6 +25,7 @@ class Node:
     def __init__(self, root, name):
         self.root = root / name
         self.root.mkdir()
+        self.initialized = False
         self.admin = secrets.token_urlsafe()
         self.app = secrets.token_urlsafe()
         token = self.root / "app.token"
@@ -40,6 +41,9 @@ class Node:
     def start(self, stack):
         cfg = self.root / "node.json"
         cfg.write_text(json.dumps(self.config), encoding="utf-8")
+        if not self.initialized:
+            subprocess.run([DAEMON, "--config", cfg, "--init"], check=True, timeout=20)
+            self.initialized = True
         log = self.root / f"{secrets.token_hex(6)}.log"
         self.proc = subprocess.Popen(
             [DAEMON, "--config", cfg, "--log-file", log],

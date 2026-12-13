@@ -319,7 +319,7 @@ func TestRegistryStrictDecoding(t *testing.T) {
 			if string(actual) != data {
 				t.Fatal("invalid registry modified")
 			}
-			if db, err := openRequests(dir); err == nil {
+			if db, err := openRequests(dir, false); err == nil {
 				db.Close()
 			} else {
 				t.Fatalf("lock not released after failed open: %v", err)
@@ -419,11 +419,21 @@ func TestOrphanRecoveryAndMissingRegistryFailClosed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if other, e := Open(dir, 100, 100); e == nil {
+		other.Close()
+		t.Fatal("accepted unreferenced blob")
+	}
+	if b, e := os.ReadFile(orphan); e != nil || string(b) != "unfinished" {
+		t.Fatal("lost orphan")
+	}
+	if e := os.Remove(orphan); e != nil {
+		t.Fatal(e)
+	}
 	again, err := Open(dir, 100, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{orphan, staging, registryStaging} {
+	for _, path := range []string{staging, registryStaging} {
 		if _, err = os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("orphan retained %s", path)
 		}

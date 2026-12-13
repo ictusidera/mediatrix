@@ -3,7 +3,7 @@ package node
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +20,7 @@ import (
 
 	"github.com/ictusidera/mediatrix/internal/config"
 	"github.com/ictusidera/mediatrix/internal/model"
-	"github.com/libp2p/go-libp2p/core/crypto"
+
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	relayclient "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
@@ -37,15 +37,10 @@ func testConfig(t *testing.T) (config.Config, peer.ID) {
 	c.DHTServer = true
 	c.Limits.MaxFileBytes = 1024 * 1024
 	c.Limits.MaxStoreBytes = 4 * 1024 * 1024
-	k, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	id, err := Maintenance(t.Context(), c, "init")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := crypto.MarshalPrivateKey(k)
-	if err = os.WriteFile(filepath.Join(c.DataDir, "identity.key"), b, 0600); err != nil {
-		t.Fatal(err)
-	}
-	id, _ := peer.IDFromPrivateKey(k)
 	return c, id
 }
 func startNode(t *testing.T, c config.Config) *Node {
@@ -595,5 +590,51 @@ func TestFileResetDoesNotPublishPartialData(t *testing.T) {
 	entries, e := os.ReadDir(filepath.Join(b.cfg.DataDir, "blobs"))
 	if e != nil || len(entries) != 0 || len(b.store.Files()) != 0 {
 		t.Fatalf("incomplete content persisted: %v %v", entries, e)
+	}
+}
+
+func TestOfflineRecovery(t *testing.T) {
+	c, id := testConfig(t)
+	if _, err := Maintenance(t.Context(), c, "init"); err == nil {
+		t.Fatal("initialized twice")
+	}
+	if got, err := Maintenance(t.Context(), c, "check"); err != nil || got != id {
+		t.Fatal(got, err)
+	}
+	for _, file := range []string{"registry.json", "requests.db", "identity.key", "blobs"} {
+		p := filepath.Join(c.DataDir, file)
+		if err := os.Rename(p, p+".save"); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := New(t.Context(), c, nil); err == nil {
+			n.Close()
+			t.Fatal("accepted missing", file)
+		}
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatal("regenerated", file)
+		}
+		if err := os.Rename(p+".save", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, _ := testConfig(t)
+	for _, file := range []string{"registry.json", "requests.db", "identity.key"} {
+		p := filepath.Join(c.DataDir, file)
+		if err := os.Rename(p, p+".save"); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(other.DataDir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(p, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Maintenance(t.Context(), c, "check"); err == nil {
+			t.Fatal("accepted foreign", file)
+		}
+		if err = os.Rename(p+".save", p); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

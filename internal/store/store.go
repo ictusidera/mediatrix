@@ -42,6 +42,7 @@ var (
 )
 
 type registry struct {
+	PeerID   string           `json:"peer_id,omitempty"`
 	Version  int              `json:"version"`
 	Services []model.Service  `json:"services"`
 	Files    []model.FileInfo `json:"files"`
@@ -52,6 +53,7 @@ type registry struct {
 // Methods returning values copy ACL slices rather than exposing internal state.
 type Store struct {
 	db                       *bolt.DB
+	peerID                   string
 	mu                       sync.RWMutex
 	uploads                  chan struct{}
 	dir, blobs               string
@@ -64,7 +66,25 @@ type Store struct {
 // Open opens or initializes dir. The directory must be local to the daemon and
 // not writable by untrusted users. Limits apply to blob bytes, not the bounded
 // registry or filesystem metadata. A stale lock is never automatically stolen.
-func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
+func Open(dir string, maxFile, maxStore int64) (*Store, error) {
+	return open(dir, maxFile, maxStore, false)
+}
+
+// Existing never initializes missing state. Inspection opens bbolt read-only
+// and leaves interrupted staging files untouched.
+func Existing(dir string, maxFile, maxStore int64, inspect bool) (*Store, error) {
+	for _, name := range []string{"requests.db", registryName, "identity.key", "blobs"} {
+		fi, e := os.Lstat(filepath.Join(dir, name))
+		if e != nil {
+			return nil, fmt.Errorf("incomplete store (use --init only on a new directory): %w", e)
+		}
+		if name == "blobs" && !fi.IsDir() || name != "blobs" && !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid store entry %s", name)
+		}
+	}
+	return open(dir, maxFile, maxStore, inspect)
+}
+func open(dir string, maxFile, maxStore int64, inspect bool) (_ *Store, err error) {
 	if maxFile <= 0 || maxStore <= 0 {
 		return nil, errors.New("storage limits must be positive")
 	}
@@ -72,7 +92,7 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = privateDir(dir); err != nil {
+	if err = checkDir(dir, inspect); err != nil {
 		return nil, fmt.Errorf("store directory: %w", err)
 	}
 
@@ -82,7 +102,7 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
-	db, err := openRequests(dir)
+	db, err := openRequests(dir, inspect)
 	if err != nil {
 		return nil, err
 	}
@@ -92,11 +112,11 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 		}
 	}()
 	s := &Store{db: db, uploads: make(chan struct{}, 1), dir: dir, blobs: filepath.Join(dir, "blobs"), maxFile: maxFile, maxStore: maxStore, services: make(map[string]model.Service), files: make(map[string]model.FileInfo)}
-	if err = privateDir(s.blobs); err != nil {
+	if err = checkDir(s.blobs, inspect); err != nil {
 		return nil, fmt.Errorf("blob directory: %w", err)
 	}
 	f, err := openRegular(filepath.Join(dir, registryName))
-	if errors.Is(err, os.ErrNotExist) {
+	if !inspect && errors.Is(err, os.ErrNotExist) {
 		// Never silently create an empty registry over existing committed-looking
 		// data: a missing registry could otherwise lose access policy information.
 		entries, e := os.ReadDir(s.blobs)
@@ -129,6 +149,7 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 		if err = decodeRegistry(data, &reg); err != nil {
 			return nil, fmt.Errorf("invalid registry: %w", err)
 		}
+		s.peerID = reg.PeerID
 		for _, service := range reg.Services {
 			if err = validateService(service); err != nil {
 				return nil, fmt.Errorf("invalid registry service: %w", err)
@@ -170,13 +191,23 @@ func Open(dir string, maxFile, maxStore int64) (_ *Store, err error) {
 			}
 		}
 	}
-	if err = s.cleanStaging(); err != nil {
+	if err = s.cleanStaging(inspect); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func privateDir(path string) error {
+func checkDir(path string, inspect bool) error {
+	if inspect {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return errors.New("not a directory")
+		}
+		return nil
+	}
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return err
 	}
@@ -531,7 +562,7 @@ func (s *Store) blobPath(key string) string {
 }
 
 func (s *Store) persist(services map[string]model.Service, files map[string]model.FileInfo) error {
-	data, err := json.Marshal(registry{Version: registryVersion, Services: serviceList(services), Files: fileList(files)})
+	data, err := json.Marshal(registry{Version: registryVersion, PeerID: s.peerID, Services: serviceList(services), Files: fileList(files)})
 	if err != nil {
 		return err
 	}
@@ -570,7 +601,7 @@ func (s *Store) persist(services map[string]model.Service, files map[string]mode
 	_ = platform.SyncDirectory(s.dir)
 	return nil
 }
-func (s *Store) cleanStaging() error {
+func (s *Store) cleanStaging(inspect bool) error {
 	entries, err := os.ReadDir(s.blobs)
 	if err != nil {
 		return err
@@ -581,7 +612,10 @@ func (s *Store) cleanStaging() error {
 			continue
 		}
 		_, digestErr := model.FileDigest(model.FileKey(name))
-		if !strings.HasPrefix(name, ".upload-") && digestErr != nil {
+		if digestErr == nil {
+			return fmt.Errorf("unreferenced blob %s preserved: check backup generation before recovery", name)
+		}
+		if !strings.HasPrefix(name, ".upload-") {
 			return fmt.Errorf("unexpected blob directory entry %q", name)
 		}
 		path := filepath.Join(s.blobs, name)
@@ -591,6 +625,9 @@ func (s *Store) cleanStaging() error {
 		}
 		if !fi.Mode().IsRegular() {
 			return errors.New("uncommitted blob is not a regular file")
+		}
+		if inspect {
+			continue
 		}
 		if e = os.Remove(path); e != nil {
 			return e
@@ -611,6 +648,9 @@ func (s *Store) cleanStaging() error {
 		}
 		if !fi.Mode().IsRegular() {
 			return errors.New("registry staging entry is not a regular file")
+		}
+		if inspect {
+			continue
 		}
 		if e = os.Remove(path); e != nil {
 			return e

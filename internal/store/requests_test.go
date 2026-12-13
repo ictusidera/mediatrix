@@ -71,3 +71,28 @@ func TestProcessExitReleasesStoreWithoutLosingReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestExplicitLegacyMigrationKeepsJournal(t *testing.T) {
+	s := newStore(t, 100, 100)
+	if err := s.Reserve(t.Context(), "service:x", "before"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BindIdentity("test", false); err == nil {
+		t.Fatal("implicitly migrated")
+	}
+	if err := s.BindIdentity("test", true); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	r, err := Open(s.dir, 100, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err = r.BindIdentity("test", false); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(r.Reserve(t.Context(), "service:x", "before"), ErrDuplicate) {
+		t.Fatal("lost pre-migration history")
+	}
+}

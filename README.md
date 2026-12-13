@@ -4,7 +4,7 @@
 
 旧 `master` の目的を引き継ぎ、`main` から分岐した `rebuild/mediatrix` を土台として、`rebuild/daemon-v2` で常駐運用、アプリ別認可と再試行を再設計しました。旧プロトコル・YAML・コマンド実行方式とは互換性がありません。
 
-初めて使う場合は [Windows と Linux の導入手順](docs/install.md) と [設計判断・実装計画・合格条件](docs/design.md) を参照してください。
+初回は `--init` が必要です。旧版 faf9f74 は停止・バックアップ後に `--migrate` を実行します。詳細は [Windows と Linux の導入手順](docs/install.md) と [設計判断・実装計画・合格条件](docs/design.md) を参照してください。
 
 ## ビルドと試験
 
@@ -29,6 +29,7 @@ API token は 32 文字以上のランダム値を自分で生成し、環境変
 
 ```sh
 export MEDIATRIX_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+./mediatrixd --config examples/local.json --init  # 新規作成時のみ
 ./mediatrixd --config examples/local.json
 # 別 terminal には同じ環境変数を安全に設定してから実行
 ./mediatrix node

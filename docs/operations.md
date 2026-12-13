@@ -68,7 +68,7 @@ data directory は専用 account のローカル disk に置き、NFS/共有デ�
 - `requests.db` を bbolt が排他オープンします。プロセス終了で OS がロックを解放するため、強制終了後も同じ設定で起動できます。DB を削除・置換すると重複防止記録を失います。運転中は DB やディレクトリを操作しないでください
 - 旧版の `.daemon-lock` が残っている場合に限り、同じdata_dirを使うdaemonが完全に停止していると確認してから、`.daemon-lock/owner` と空 `.daemon-lock` directory だけを削除して再起動します
 - 不正registry、失われたblob、symlink、破損contentは fail closed。勝手に空registryを作りません
-- 起動時に有効registryを確認した後、未commit upload / registry staging と未参照blobを掃除します
+- 起動時に一時 upload / registry を掃除します。未参照のハッシュ名の本体は保全して起動を拒否します。台帳と本体の世代を照合し、停止中に全体を退避してから復旧してください
 - backupはdaemon停止後にdata_dir全体を取得します。identity.keyを失うとpeer IDが変わり、相手allowlist/ACLの更新が必要です
 - storeを空にする/容量整理は、この版ではdaemon停止・backup取得の上で別の専用data_dirへ明示移行してください。registryを手編集してオンライン削除しないでください
 - POSIXではfile flushとrename、directory flushを使用します。Windowsはportable Goでdirectory flushができないため、power-loss durabilityはfilesystemに依存します

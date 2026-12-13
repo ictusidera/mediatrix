@@ -14,7 +14,7 @@ import (
 
 // The database also holds the exclusive OS lock for the data directory.
 // Never unlink an open database. The OS releases the lock on process exit.
-func openRequests(dir string) (*bolt.DB, error) {
+func openRequests(dir string, inspect bool) (*bolt.DB, error) {
 	path := filepath.Join(dir, "requests.db")
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() || info.Size() == 0 {
@@ -23,7 +23,7 @@ func openRequests(dir string) (*bolt.DB, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: 100 * time.Millisecond})
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: inspect, Timeout: 100 * time.Millisecond})
 	if errors.Is(err, bolt.ErrTimeout) {
 		return nil, ErrLocked
 	}
@@ -115,4 +115,45 @@ func (s *Store) reserve(ctx context.Context, service, id string, now time.Time, 
 		}
 		return byID.SetSequence(count + 1)
 	})
+}
+
+// BindIdentity links the registry and journal to the key. Only explicit
+// initialization or migration may fill a missing binding. A repeat after an
+// interrupted migration must agree with the already committed half.
+func (s *Store) BindIdentity(id string, migrate bool) error {
+	if id == "" || s.peerID != "" && s.peerID != id {
+		return errors.New("registry identity mismatch")
+	}
+	meta, key := []byte("store-v1"), []byte("peer")
+	check := func(tx *bolt.Tx) error {
+		b := tx.Bucket(meta)
+		if b != nil {
+			if string(b.Get(key)) != id {
+				return errors.New("journal identity mismatch")
+			}
+			return nil
+		}
+		if !migrate || s.peerID != "" {
+			return errors.New("missing journal binding: verify the backup or migrate a legacy store")
+		}
+		b, err := tx.CreateBucket(meta)
+		if err != nil {
+			return err
+		}
+		return b.Put(key, []byte(id))
+	}
+	if !migrate {
+		if s.peerID == "" {
+			return errors.New("missing registry binding: verify the backup or use --migrate on a legacy store")
+		}
+		return s.db.View(check)
+	}
+	if err := s.db.Update(check); err != nil {
+		return err
+	}
+	if s.peerID == "" {
+		s.peerID = id
+		return s.persist(s.services, s.files)
+	}
+	return nil
 }

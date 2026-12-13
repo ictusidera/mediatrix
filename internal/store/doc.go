@@ -21,8 +21,8 @@
 // The exclusive bbolt lock on requests.db covers the entire store. Process
 // exit releases it. Never concurrently start a legacy daemon on the same data.
 // Registry and blob staging files left by a crash are cleaned only after the
-// lock is acquired and the registry validates. A digest-named blob unreferenced
-// by the valid registry is also cleaned as an interrupted pre-registry commit.
+// lock is acquired and the registry validates. Unreferenced digest-named blobs halt
+// startup and remain intact for offline inspection.
 // A missing registry with committed-looking blobs fails closed for recovery.
 //
 // # Durability

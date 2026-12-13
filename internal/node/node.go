@@ -66,7 +66,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 	if logger == nil {
 		logger = slog.Default()
 	}
-	st, err := store.Open(cfg.DataDir, cfg.Limits.MaxFileBytes, cfg.Limits.MaxStoreBytes)
+	st, err := store.Existing(cfg.DataDir, cfg.Limits.MaxFileBytes, cfg.Limits.MaxStoreBytes, false)
 	if err != nil {
 		return nil, err
 	}
@@ -76,8 +76,15 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 			_ = st.Close()
 		}
 	}()
-	key, err := loadIdentity(cfg.DataDir)
+	key, err := loadIdentity(cfg.DataDir, false)
 	if err != nil {
+		return nil, err
+	}
+	id, err := peer.IDFromPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err = st.BindIdentity(id.String(), false); err != nil {
 		return nil, err
 	}
 	allowed := map[peer.ID]bool{}

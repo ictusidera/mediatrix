@@ -26,10 +26,13 @@ func (g *gate) InterceptUpgraded(c network.Conn) (bool, control.DisconnectReason
 }
 
 // loadIdentity is called only after the store has exclusively locked the data directory.
-func loadIdentity(dir string) (crypto.PrivKey, error) {
+func loadIdentity(dir string, create bool) (crypto.PrivKey, error) {
 	path := filepath.Join(dir, "identity.key")
 	info, err := os.Lstat(path)
 	if err == nil {
+		if create {
+			return nil, os.ErrExist
+		}
 		if !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("identity must be a regular file")
 		}
@@ -39,7 +42,7 @@ func loadIdentity(dir string) (crypto.PrivKey, error) {
 		}
 		return crypto.UnmarshalPrivateKey(b)
 	}
-	if !os.IsNotExist(err) {
+	if !create || !os.IsNotExist(err) {
 		return nil, err
 	}
 	key, _, err := crypto.GenerateEd25519Key(rand.Reader)

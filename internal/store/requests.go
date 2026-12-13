@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -31,6 +32,7 @@ func openRequests(dir string, inspect bool) (*bolt.DB, error) {
 }
 
 var (
+	ErrMismatch    = errors.New("request ID used with different content")
 	ErrDuplicate   = errors.New("request already reserved")
 	ErrJournalFull = errors.New("request history full")
 	requests       = []byte("requests-v1")
@@ -49,6 +51,35 @@ func (s *Store) Reserve(ctx context.Context, service, id string) error {
 }
 
 func (s *Store) reserve(ctx context.Context, service, id string, now time.Time, limit uint64) error {
+	return s.reserveIntent(ctx, service, id, now, limit, nil)
+}
+
+// Intent is keyed by service and ID across all local apps. Only reveal a
+// change of contents to the same principal. Legacy entries are timestamp-only.
+type Intent struct {
+	Principal, Payload [sha256.Size]byte
+}
+
+func compareIntent(value []byte, intent *Intent, now time.Time) error {
+	if value == nil {
+		return nil
+	}
+	if len(value) != 8 && len(value) != 8+2*sha256.Size {
+		return errors.New("invalid request timestamp")
+	}
+	if int64(binary.BigEndian.Uint64(value)) <= now.UnixMilli() {
+		return nil
+	}
+	if len(value) > 8 && intent != nil && bytes.Equal(value[8:8+sha256.Size], intent.Principal[:]) && !bytes.Equal(value[8+sha256.Size:], intent.Payload[:]) {
+		return ErrMismatch
+	}
+	return ErrDuplicate
+}
+
+func (s *Store) ReserveIntent(ctx context.Context, service, id string, intent Intent) error {
+	return s.reserveIntent(ctx, service, id, time.Now(), maxRequests, &intent)
+}
+func (s *Store) reserveIntent(ctx context.Context, service, id string, now time.Time, limit uint64, intent *Intent) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
@@ -91,11 +122,8 @@ func (s *Store) reserve(ctx context.Context, service, id string, now time.Time, 
 			count--
 		}
 		if previous := byID.Get(key[:]); previous != nil {
-			if len(previous) != 8 {
-				return errors.New("invalid request timestamp")
-			}
-			if int64(binary.BigEndian.Uint64(previous)) > now.UnixMilli() {
-				return ErrDuplicate
+			if err := compareIntent(previous, intent, now); err != nil {
+				return err
 			}
 			// This key expired but may be behind the current cleanup batch.
 			if err := byTime.Delete(append(previous[:8:8], key[:]...)); err != nil {
@@ -107,7 +135,12 @@ func (s *Store) reserve(ctx context.Context, service, id string, now time.Time, 
 			return ErrJournalFull
 		}
 		expiry := binary.BigEndian.AppendUint64(nil, uint64(now.Add(retention).UnixMilli()))
-		if err := byID.Put(key[:], expiry); err != nil {
+		value := expiry
+		if intent != nil {
+			value = append(value, intent.Principal[:]...)
+			value = append(value, intent.Payload[:]...)
+		}
+		if err := byID.Put(key[:], value); err != nil {
 			return err
 		}
 		if err := byTime.Put(append(expiry, key[:]...), []byte{1}); err != nil {
@@ -158,30 +191,19 @@ func (s *Store) BindIdentity(id string, migrate bool) error {
 	return nil
 }
 
-// Reserved is an early diagnostic only. Reserve must still arbitrate callers
-// atomically immediately before dispatch.
-func (s *Store) Reserved(service, id string) (bool, error) {
+// CheckIntent is diagnostic. ReserveIntent still arbitrates racing callers.
+func (s *Store) CheckIntent(service, id string, intent Intent) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
-		return false, ErrClosed
+		return ErrClosed
 	}
 	key := sha256.Sum256([]byte(service + "\x00" + id))
-	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	return s.db.View(func(tx *bolt.Tx) error {
 		b := tx.Bucket(requests)
 		if b == nil {
 			return nil
 		}
-		v := b.Get(key[:])
-		if v == nil {
-			return nil
-		}
-		if len(v) != 8 {
-			return errors.New("invalid reservation timestamp")
-		}
-		found = int64(binary.BigEndian.Uint64(v)) > time.Now().UnixMilli()
-		return nil
+		return compareIntent(b.Get(key[:]), &intent, time.Now())
 	})
-	return found, err
 }

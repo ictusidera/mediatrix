@@ -1,5 +1,24 @@
 # 検証記録
 
+## 0.4 開発版
+
+[2026-12-13 の CI（d59e25c）](https://github.com/ictusidera/mediatrix/actions/runs/49096976017) は Ubuntu と Windows の両方で成功しました。以降の変更については [最新の実行](https://github.com/ictusidera/mediatrix/actions/workflows/ci.yml?query=branch%3Arebuild%2Fdaemon-v2) を参照してください。
+
+| 項目 | Ubuntu | Windows |
+| --- | --- | --- |
+| vet、通常版と nodht 版のビルド・Go テスト | 合格 | 合格 |
+| 両版の Python 2 ノード試験 | 合格 | 合格 |
+| race と CLI 2 ノード試験 | 合格 | 未実施 |
+| OS への実登録 | systemd 未検証 | SCM と NTFS DACL 未検証 |
+
+- 静的探索で同名の未指定サービスを避けること、破損した 1 台目から正常な 2 台目への切り替え、非共有キャッシュの修復、送信開始後の RPC 再実行防止を検査しました。相互 TLS では実際の証明書検証、平文への変更拒否、信頼外のサーバー拒否を確認しています。
+- Python からの実通信で、提供元停止時の既知 ID、SQLite の更新結果照会、オフライン検査、キャッシュだけの削除、履歴 DB 欠落後の起動拒否も確認しました。
+- 追加の Linux 試験で旧デーモン faf9f74 が作成したデータに --migrate と --check を実行し、Peer ID・サービス・内容の一致、既知の依頼の 409、新規依頼の成功を確認しました。同じハンドラーが HTTP 503 を返すと、ローカル・遠隔ともに 502 と結果不明通知になりました。旧バイナリを使ったこの移行試験は Windows では未実施です。
+- Linux で `go version -m` を使い、nodht 成果物に Kad-DHT モジュールが含まれないことを確認しました。通常版の GO-2024-3218 は保留中です。新しい依存スキャンは行っていません。
+- 実 NAT 越え、リレーの長時間更新、異なる OS 間の直接接続、電源断、長期負荷、macOS、iOS は未検証です。
+
+## 0.3 開発版の push 前の記録（faf9f74）
+
 2026-12-13 UTC、`rebuild/daemon-v2`、Go 1.26.12。基点は `rebuild/mediatrix` の `6771440` です。以下は今回の変更後の結果です。
 
 | 項目 | Linux amd64 | Windows amd64 |

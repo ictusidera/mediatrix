@@ -96,3 +96,32 @@ func TestExplicitLegacyMigrationKeepsJournal(t *testing.T) {
 		t.Fatal("lost pre-migration history")
 	}
 }
+
+func TestIntentCompatibilityAndExpiry(t *testing.T) {
+	s := newStore(t, 100, 100)
+	now := time.Now()
+	intent := Intent{}
+	reserve := func(i *Intent) error { return s.reserveIntent(t.Context(), "service:a", "op", now, 10, i) }
+	if err := reserve(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := reserve(&intent); !errors.Is(err, ErrDuplicate) {
+		t.Fatal("lost legacy reservation", err)
+	}
+	now = now.Add(retention)
+	if err := reserve(&intent); err != nil {
+		t.Fatal(err)
+	}
+	intent.Payload[0] = 1
+	if err := reserve(&intent); !errors.Is(err, ErrMismatch) {
+		t.Fatal(err)
+	}
+	intent.Principal[0] = 1
+	if err := reserve(&intent); !errors.Is(err, ErrDuplicate) {
+		t.Fatal("cross-app disclosure", err)
+	}
+	now = now.Add(retention)
+	if err := reserve(&intent); err != nil {
+		t.Fatal(err)
+	}
+}

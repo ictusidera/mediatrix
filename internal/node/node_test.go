@@ -530,7 +530,8 @@ func TestConcurrentRetryAndChangedPayload(t *testing.T) {
 	}
 	req := call()
 	req.Params = json.RawMessage("42")
-	if _, e := n.Call(t.Context(), req); !isConflict(e) {
+	var mismatch *model.Error
+	if _, e := n.Call(t.Context(), req); !errors.As(e, &mismatch) || mismatch.Code != "request_mismatch" || !mismatch.OutcomeUnknown {
 		t.Fatalf("changed body accepted: %v", e)
 	}
 	if successes != 1 || count.Load() != 1 {

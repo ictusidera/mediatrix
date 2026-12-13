@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -46,23 +47,22 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 	defer cancel()
 	stop := context.AfterFunc(n.ctx, cancel)
 	defer stop()
-	if explicitID {
-		known, err := n.store.Reserved(req.Service, req.RequestID)
-		if err != nil {
-			return response, model.Err("unavailable", "request history unavailable")
-		}
-		if known {
-			return response, conflict()
-		}
-	}
-	// Reserve here, at the originating daemon, so provider changes and
-	// loss of the client connection cannot cause a second dispatch.
-	reserve := func() error {
+	var intent store.Intent
+	// A timeout adjustment or a different route does not change the operation.
+	// JSON marshaling compacts whitespace without converting numbers to floats.
+	journal := func(commit bool) error {
 		if !explicitID {
 			return ctx.Err()
 		}
-		err := n.store.Reserve(ctx, req.Service, req.RequestID)
+		var err error
+		if commit {
+			err = n.store.ReserveIntent(ctx, req.Service, req.RequestID, intent)
+		} else {
+			err = n.store.CheckIntent(req.Service, req.RequestID, intent)
+		}
 		switch {
+		case errors.Is(err, store.ErrMismatch):
+			return &model.Error{Code: "request_mismatch", Message: "request ID already used with different method or params", OutcomeUnknown: true}
 		case errors.Is(err, store.ErrDuplicate):
 			return conflict()
 		case errors.Is(err, store.ErrJournalFull):
@@ -75,12 +75,22 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 			return model.Err("unavailable", "request history unavailable")
 		}
 		if ctx.Err() != nil {
-			return timeoutError(ctx.Err(), true)
+			return timeoutError(ctx.Err(), commit)
 		}
 		return nil
 	}
+	if explicitID {
+		body, err := json.Marshal([]any{req.Method, req.Params})
+		if err != nil {
+			return response, model.Err("invalid", "invalid request")
+		}
+		intent = store.Intent{Principal: sha256.Sum256([]byte(req.Application)), Payload: sha256.Sum256(body)}
+		if err := journal(false); err != nil {
+			return response, err
+		}
+	}
 	if _, ok := n.store.GetService(req.Service); ok && len(n.cfg.ServiceProviders[req.Service]) == 0 {
-		if err := reserve(); err != nil {
+		if err := journal(true); err != nil {
 			return response, err
 		}
 		return n.invoke(ctx, n.host.ID().String(), req)
@@ -101,7 +111,7 @@ func (n *Node) Call(ctx context.Context, req model.CallRequest) (model.CallRespo
 			_ = s.Reset()
 			return response, model.Err("too_large", "RPC request exceeds frame limit")
 		}
-		if err := reserve(); err != nil {
+		if err := journal(true); err != nil {
 			_ = s.Reset()
 			return response, err
 		}

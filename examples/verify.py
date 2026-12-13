@@ -130,6 +130,9 @@ def verify(root, stack):
     update["params"]["amount"] = 5
     conflict = b.api("POST", "/call", dict(update, request_id="changed"), b.app)
     assert conflict["error"]["code"] == "operation_conflict"
+    changed = dict(rpc, params=[42])
+    assert b.api("POST", "/call", changed, b.app, 409)["error"]["code"] == "request_mismatch"
+    assert b.api("POST", "/call", changed, b.admin, 409)["error"]["code"] == "conflict"
     rpc["request_id"] = "test-2"
     assert b.api("POST", "/call", rpc, b.app)["result"] == 42
     b.api("POST", "/fetch", {"key": key}, b.app)

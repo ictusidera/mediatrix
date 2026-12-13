@@ -40,11 +40,13 @@ type FileInfo struct {
 	AllowedPeers []string `json:"allowed_peers"`
 }
 type CallRequest struct {
-	Service   string          `json:"service"`
-	Method    string          `json:"method"`
-	Params    json.RawMessage `json:"params"`
-	RequestID string          `json:"request_id,omitempty"`
-	TimeoutMS int64           `json:"timeout_ms,omitempty"`
+	// Local application identity is supplied by the control server only.
+	Application string          `json:"-"`
+	Service     string          `json:"service"`
+	Method      string          `json:"method"`
+	Params      json.RawMessage `json:"params"`
+	RequestID   string          `json:"request_id,omitempty"`
+	TimeoutMS   int64           `json:"timeout_ms,omitempty"`
 }
 type CallResponse struct {
 	RequestID string          `json:"request_id"`

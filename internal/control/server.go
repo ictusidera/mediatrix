@@ -235,6 +235,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, model.Err("forbidden", "service not permitted"))
 			return
 		}
+		req.Application = client.name
 		result, err := s.backend.Call(ctx, req)
 		if err != nil {
 			// Cancellation cannot prove that a remote handler did not execute.
@@ -613,7 +614,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case "not_found":
 		status = http.StatusNotFound
-	case "conflict":
+	case "conflict", "request_mismatch":
 		status = http.StatusConflict
 	case "too_large":
 		status = http.StatusRequestEntityTooLarge

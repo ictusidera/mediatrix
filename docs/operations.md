@@ -6,13 +6,33 @@ Mediatrix は自分が管理するノードのための transport / daemon で�
 
 管理 DHT モードでは allowed_peers は、その peer が任意の論理 service 名を提供・広告することも信頼します。service ACL は inbound caller の権限であり、service 名の所有者を固定する provider pinning ではありません。侵害された許可 node が別 service を名乗ることは防げないため、互いに信頼する管理ドメインに限定してください。
 
-管理用 API token を持つプログラムは、登録・ACL変更・file読み出しができる operator です。同一 OS account の悪意あるプロセスや管理者を隔離しません。handler は localhost の他サービスと同様の OS 信頼境界です。handler に独立した署名/tokenを付ける仕組みはなく、他 local process が handler に直接 POST して caller_peer を偽装できるため、handler の副作用の権限判断はこの境界を理解して設計してください。
+管理用 API token を持つプログラムは、登録・ACL変更・file読み出しができる operator です。同一 OS account の悪意あるプロセスや管理者を隔離しません。平文 HTTP handler は localhost の他サービスと同様の OS 信頼境界です。handler に独立した署名/tokenを付ける仕組みはなく、他 local process が handler に直接 POST して caller_peer を偽装できるため、handler の副作用の権限判断はこの境界を理解して設計してください。
 
-handler URL は http + numeric loopback + explicit port のみです。userinfo/query/fragment、DNS、redirect、environment proxy は禁止します。URL path に秘密を埋め込まないでください。各 API/handler の入力・結果と token は daemon log に記録しません。peer ID / request ID / latency / success のみ RPC log に記録します。
+handler URL は http または相互 TLS の https + numeric loopback + explicit port のみです。userinfo/query/fragment、DNS、redirect、environment proxy は禁止します。URL path に秘密を埋め込まないでください。各 API/handler の入力・結果と token は daemon log に記録しません。peer ID / request ID / latency / success のみ RPC log に記録します。
 
 `network` は DHT の protocol namespace と key 導出に使用します。秘密鍵でも PSK でもありません。application protocol の権限は peer allowlist と ACL で決まります。同じ peer を複数 network に許可すれば、それだけで強い tenant 隔離にはなりません。
 
 DHT provider metadata は per-service ACL と同じ秘密性を持ちません。trusted routing peer は論理鍵を推測して provider の存在を照会できます。probe/RPC/file API は非許可の場合と未存在の場合を同じ unavailable/not_found として返します。機密 service 名を隠すための private discovery はこの版では提供しません。
+
+## サービスごとの相互 TLS
+
+共有端末や重要な書き込みには、提供側の設定に次の項目を追加します。パスは設定ファイル基準です。
+
+```json
+{
+  "handler_tls": {
+    "service:demo": {
+      "ca_file": "demo-server-ca.pem",
+      "cert_file": "daemon-client.pem",
+      "key_file": "daemon-client.key"
+    }
+  }
+}
+```
+
+サービスごとに専用の信頼ルートを用意します。サーバー証明書の IP SAN に 127.0.0.1 など実際の登録 IP を含めてください。ハンドラーも TLS 1.3 を使い、デーモン専用のクライアント証明書の提示と検証を必須にします。秘密鍵は Unix では 0600、Windows では専用アカウントに限定した DACL で保護してください。証明書と鍵は PEM 形式です。
+
+既存 HTTP 登録は管理者が削除してから設定を変更し、再起動後に HTTPS の URL で登録し直してください。登録済み URL と設定が不一致なら起動を拒否します。CA 更新時は新旧 CA を一時的に同じ PEM に入れ、切り替え完了後に旧 CA を除いて再起動します。平文ハンドラーは端末内の全プロセスを信頼できる場合に限定してください。
 
 ## 静的探索
 
@@ -63,7 +83,7 @@ DHT provider metadata は最大1024 keys、各16 peers、各8 addresses、5分TT
 
 明示した RPC ID の履歴は最大 100 万件です。サービス名と ID の組の SHA-256 と有効期限を bbolt に記録し、次回の記録時に期限切れを最大 64 件ずつ掃除します。保存領域は再利用しますが DB ファイルは自動縮小しません。履歴は blob 上限とは別です。満杯時は新しい明示 ID に 429、保存障害時は 502 を返し、実行しません。OS の時計を大きく進めた場合やバックアップへ戻した場合には履歴を失う可能性があります。
 
-API ログはクライアント名、既知の経路、HTTP ステータス、所要時間を記録します。401 / 403 の増加は認証・設定、409 は ID の再利用、429 は同時実行数と履歴容量を確認します。HTTP 200 にも業務エラーを含み得ます。ログは標準エラーまたは `--log-file` へ追記し、保管期限・ローテーションは管理者が設定します。ファイル出力の場合は停止中に退避してください。
+API ログはクライアント名、既知の経路、HTTP ステータス、所要時間を記録します。401 / 403 の増加は認証・設定、409 は ID の再利用、429 は同時実行数と履歴容量を確認します。HTTP 200 にも業務エラーを含み得ます。API ログは RPC の結果種別と結果不明フラグ、ダウンロードの書き込み成否・実績バイト数・予定バイト数も記録します。書き込み成功は受信側での検証完了を意味しません。ログは標準エラーまたは `--log-file` へ追記し、保管期限・ローテーションは管理者が設定します。ファイル出力の場合は停止中に退避してください。
 
 ## relay / NAT
 

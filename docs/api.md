@@ -11,6 +11,7 @@ browser request は拒否します。token は query、JSON、command-line 引�
 ```sh
 # 例: 十分な長さのランダム token を shell 環境へ保存
 export MEDIATRIX_API_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+mediatrixd --config examples/local.json --init  # 初回だけ
 mediatrixd --config examples/local.json
 # 別 terminal では同じ token を安全に設定してから実行
 mediatrix node
@@ -36,10 +37,12 @@ owner-only に制限してください。Go の file mode は Windows DACL を�
 | --- | --- |
 | 追加権限なし | `GET /v1/health` |
 | `services` | 列挙したサービス名への `POST /v1/call`。全メソッドが対象 |
+| `methods` | 例 `{"service:demo":["add"]}` 。指定したメソッドだけ許可。同じサービスへの services との重複は設定エラー |
+| `file_keys` | 例 `["file:sha256:…"]` 。列挙したキーの取得と読み取りだけを許可。read_files=true との併用不可 |
 | `upload` | `POST /v1/files` |
 | `read_files` | `POST /v1/fetch` と `GET /v1/files/<digest>`。キーを知るすべてのローカルファイルと、このノードが取得を許可されたファイルが対象 |
 
-未認証は 401、アプリ権限不足は 403 です。ノード情報・サービス一覧・登録変更・ファイル公開先の変更は管理者専用です。アップロードだけを許可したアプリは取得できません。ファイルごとの公開先 ACL は他ノードからのアクセスに適用します。同一デーモンのアプリごとにファイルを隔離する場合は、デーモンとデータ領域を分けます。
+未認証は 401、アプリ権限不足は 403 です。ノード情報・サービス一覧・登録変更・ファイル公開先の変更は管理者専用です。アップロードだけを許可したアプリは取得できません。ファイルごとの公開先 ACL は他ノードからのアクセスに適用します。アプリの upload と fetch 応答は公開先を開示しません。保存先自体も分離する場合は、デーモンとデータ領域を分けます。
 
 ## CLI
 
@@ -96,7 +99,7 @@ service 名は `service:` から始まる1–128文字の名前です。使用�
 {"name":"service:demo","url":"http://127.0.0.1:9000/rpc","allowed_peers":["PEER_ID"]}
 ```
 
-同名の登録を更新します。URL は numeric loopback HTTP + explicit port のみです。
+同名の登録を更新します。URL は numeric loopback と明示ポートが必須です。handler_tls に登録したサービスは HTTPS、その他は HTTP を使います。
 userinfo、query、fragment は使用できません。API client が remote request ごとに
 handler URL を指定する設計ではありません。
 

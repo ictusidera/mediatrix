@@ -77,19 +77,25 @@ func (p *principal) allows(r *http.Request) bool {
 	case "/v1/files/access":
 		return false
 	case "/v1/fetch":
-		return p.policy.ReadFiles
+		return p.policy.ReadFiles || len(p.policy.FileKeys) > 0
 	default:
-		return p.policy.ReadFiles && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/files/")
+		return p.canRead("file:sha256:"+strings.TrimPrefix(r.URL.Path, "/v1/files/")) && r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/files/")
 	}
 }
 
-func (p *principal) canCall(service string) bool {
-	return p.operator || slices.Contains(p.policy.Services, service)
+func (p *principal) canRead(key string) bool {
+	return p.operator || p.policy.ReadFiles || slices.Contains(p.policy.FileKeys, key)
+}
+func (p *principal) canCall(service, method string) bool {
+	return p.operator || slices.Contains(p.policy.Services, service) || slices.Contains(p.policy.Methods[service], method)
 }
 
 type auditWriter struct {
 	http.ResponseWriter
-	status int
+	status         int
+	result         string
+	unknown        bool
+	expected, sent int64
 }
 
 func (w *auditWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -113,5 +119,5 @@ func (s *Server) audit(w *auditWriter, r *http.Request, p *principal, start time
 	if p != nil {
 		name = p.name
 	}
-	s.logger.Info("api request", "client", name, "route", route, "status", w.status, "duration_ms", time.Since(start).Milliseconds())
+	s.logger.Info("api request", "result", w.result, "outcome_unknown", w.unknown, "download_bytes", w.sent, "expected_bytes", w.expected, "client", name, "route", route, "status", w.status, "duration_ms", time.Since(start).Milliseconds())
 }

@@ -21,7 +21,7 @@ func validateService(s model.Service) error {
 		return err
 	}
 	u, e := url.Parse(s.URL)
-	if e != nil || u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return fmt.Errorf("handler URL must be loopback HTTP without credentials, query or fragment")
 	}
 	ip := net.ParseIP(u.Hostname())
@@ -70,7 +70,11 @@ func (n *Node) invoke(ctx context.Context, caller string, req model.CallRequest)
 		return response, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	hresp, err := n.handler.Do(hreq)
+	client := n.handler
+	if secured := n.secureHandlers[req.Service]; secured != nil {
+		client = secured
+	}
+	hresp, err := client.Do(hreq)
 	if err != nil {
 		if ctx.Err() != nil {
 			return response, timeoutError(ctx.Err(), true)

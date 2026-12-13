@@ -58,7 +58,7 @@ python3 examples/python-handler.py
 
 ## 公開契約の要点
 
-- RPC handler は登録済み numeric loopback HTTP endpoint。shell / executable を remote から起動しない
+- RPC handler は登録済み numeric loopback HTTP または相互 TLS の HTTPS endpoint。shell / executable を remote から起動しない
 - Peer ID allowlist + 各 service / file の ACL。空 ACL は remote deny。管理用トークンとアプリ用トークンを分離。アプリごとにサービス名、読取、アップロードを許可
 - API は browser Origin、DNS hostname、redirect、proxy を受け付けない
 - RPC 送信開始後の自動再試行はしない。応答喪失は `outcome_unknown: true`。呼び出し元が指定した同じサービス名と request ID の組を同じデーモンで 24 時間拒否

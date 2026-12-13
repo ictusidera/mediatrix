@@ -231,7 +231,7 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.readJSON(w, r, &req) {
 			return
 		}
-		if !client.canCall(req.Service) {
+		if !client.canCall(req.Service, req.Method) {
 			writeError(w, model.Err("forbidden", "service not permitted"))
 			return
 		}
@@ -245,9 +245,16 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeError(w, err)
 			return
 		}
+		if aw, ok := w.(*auditWriter); ok {
+			aw.result = "success"
+			if result.Error != nil {
+				aw.result = "application_error"
+				aw.unknown = result.Error.OutcomeUnknown
+			}
+		}
 		writeJSON(w, http.StatusOK, result)
 	case "/v1/files":
-		s.upload(w, r)
+		s.upload(w, r, client)
 	case "/v1/files/access":
 		if !allowMethod(w, r, http.MethodPut) {
 			return
@@ -269,10 +276,17 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		if !s.readJSON(w, r, &req) || !validKey(w, req.Key) {
 			return
 		}
+		if !client.canRead(req.Key) {
+			writeError(w, model.Err("forbidden", "file not permitted"))
+			return
+		}
 		result, err := s.backend.Fetch(ctx, req)
 		if err != nil {
 			writeError(w, err)
 			return
+		}
+		if !client.operator {
+			result.AllowedPeers = nil
 		}
 		writeJSON(w, http.StatusOK, result)
 	default:
@@ -401,7 +415,7 @@ func (s *Server) readJSON(w http.ResponseWriter, r *http.Request, dst any) bool 
 	return true
 }
 
-func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, client *principal) {
 	if !allowMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -439,6 +453,9 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	if err := r.Context().Err(); err != nil {
 		writeError(w, err)
 		return
+	}
+	if !client.operator {
+		info.AllowedPeers = nil
 	}
 	writeJSON(w, http.StatusCreated, info)
 }
@@ -513,7 +530,14 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	// The backend has already verified the file; no bytes beyond its verified
 	// size are exposed, and all paths (including broken clients) close it.
-	_, _ = io.CopyN(w, stream, info.Size)
+	sent, copyErr := io.CopyN(w, stream, info.Size)
+	if aw, ok := w.(*auditWriter); ok {
+		aw.sent, aw.expected = sent, info.Size
+		aw.result = "write_complete"
+		if copyErr != nil {
+			aw.result = "write_interrupted"
+		}
+	}
 }
 
 func allowMethod(w http.ResponseWriter, r *http.Request, methods ...string) bool {
@@ -602,6 +626,10 @@ func writeError(w http.ResponseWriter, err error) {
 }
 
 func writeAPIError(w http.ResponseWriter, status int, err *model.Error) {
+	if aw, ok := w.(*auditWriter); ok {
+		aw.result = "request_error"
+		aw.unknown = err.OutcomeUnknown
+	}
 	writeJSON(w, status, struct {
 		Error *model.Error `json:"error"`
 	}{Error: err})

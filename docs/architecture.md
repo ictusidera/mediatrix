@@ -18,11 +18,11 @@ Windows / Linux 上の各言語のアプリが、ローカル常駐 daemon の H
 
 Peer ID の明示 allowlist を接続 gate で適用し、さらに各 service/file の allowed_peers を適用する。空の ACL は remote deny。ローカル API は管理者とアプリを区別し、アプリには許可されたサービス呼び出しとファイル操作だけを許可する。公開 bootstrap は使わず、bootstrap と relay も allowlist 内の利用者管理ノードに限定する。DHT namespace は分離用であり秘密鍵の代替ではない。
 
-Handler は operator が登録した numeric loopback の HTTP URL のみ。DNS 名・userinfo・query・fragment を拒否し、proxy と redirect は利用しない。呼び出し側が URL・command を指定する仕組みはない。認証済み caller peer / request ID / method / JSON params を渡す。応答は JSON result または error。管理 token を持つ process は信頼対象であり、任意の hostile local process を隔離する sandbox ではない。
+Handler は operator が登録した numeric loopback の HTTP または相互 TLS の HTTPS URL のみ。DNS 名・userinfo・query・fragment を拒否し、proxy と redirect は利用しない。呼び出し側が URL・command を指定する仕組みはない。認証済み caller peer / request ID / method / JSON params を渡す。応答は JSON result または error。管理 token を持つ process は信頼対象であり、任意の hostile local process を隔離する sandbox ではない。
 
 ## 発見とネットワーク
 
-TCP + QUIC と circuit relay v2 を libp2p が扱う。operator 指定 peer 以外へは接続しない。DHT provider records は探索候補であり権限証明ではない。小規模管理網では configured peers への認証済み exact-key probe でもサービスを探す。ACL 非許可時の application API/probe 応答は存在有無を開示しない。DHT は別で、鍵名を推測できる trusted routing peer は provider metadata を参照できる。自動 public relay / UPnP port mapping は利用しない。固定 relay は明示設定だけで有効化し、実 NAT・firewall・多地域運用は別の配置試験が必要。
+TCP + QUIC と circuit relay v2 を libp2p が扱う。operator 指定 peer 以外へは接続しない。静的探索ではサービスごとの提供元とファイル提供元のリストを使い、DHT を生成しない。互換モードの DHT provider records は探索候補であり権限証明ではない。小規模管理網では configured peers への認証済み exact-key probe でもサービスを探す。ACL 非許可時の application API/probe 応答は存在有無を開示しない。DHT は別で、鍵名を推測できる trusted routing peer は provider metadata を参照できる。自動 public relay / UPnP port mapping は利用しない。固定 relay は明示設定だけで有効化し、実 NAT・firewall・多地域運用は別の配置試験が必要。
 
 ## RPC の実行契約
 

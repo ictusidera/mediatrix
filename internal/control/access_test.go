@@ -68,3 +68,34 @@ func TestApplicationAuthorizationAndAudit(t *testing.T) {
 		t.Fatal("invalid audit data")
 	}
 }
+
+func TestNarrowGrants(t *testing.T) {
+	b := &mockBackend{}
+	s := newTestServer(t, b)
+	token := strings.Repeat("z", 32)
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(token), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := config.Application{Name: "reader", TokenFile: path, Methods: map[string][]string{"service:a": {"get"}}, FileKeys: []string{testKey}}
+	if err := s.ConfigureApps([]config.Application{app}, slog.Default()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"POST", "/v1/call", `{"service":"service:a","method":"delete","params":{}}`, 403},
+		{"POST", "/v1/call", `{"service":"service:a","method":"get","params":{}}`, 200},
+		{"POST", "/v1/fetch", `{"key":"file:sha256:` + strings.Repeat("b", 64) + `"}`, 403},
+		{"GET", "/v1/files/" + strings.Repeat("b", 64), "", 403},
+		{"POST", "/v1/fetch", `{"key":"` + testKey + `"}`, 200},
+		{"GET", "/v1/files/" + strings.TrimPrefix(testKey, "file:sha256:"), "", 200},
+	} {
+		r := request(tc.method, tc.path, tc.body)
+		r.Header.Set("Authorization", "Bearer "+token)
+		if got := execute(s, r).Code; got != tc.want {
+			t.Errorf("%s got %d want %d", tc.path, got, tc.want)
+		}
+	}
+}

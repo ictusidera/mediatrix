@@ -39,6 +39,8 @@ go.work.sum
 mediatrix-data/
 identity.key
 *.token
+*.key
+*.pem
 __pycache__/
 requests.db
 *.log

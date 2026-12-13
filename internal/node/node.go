@@ -37,26 +37,27 @@ const (
 )
 
 type Node struct {
-	cfg           config.Config
-	host          host.Host
-	dht           *dht.IpfsDHT
-	store         *store.Store
-	allowed       map[peer.ID]bool
-	allowedString map[string]bool
-	known         []peer.AddrInfo
-	handler       *http.Client
-	transport     *http.Transport
-	log           *slog.Logger
-	ctx           context.Context
-	cancel        context.CancelFunc
-	slots         chan struct{}
-	announce      chan struct{}
-	wg            sync.WaitGroup
-	closeOnce     sync.Once
-	closeErr      error
-	active        sync.WaitGroup
-	lifecycle     sync.Mutex
-	closing       bool
+	cfg            config.Config
+	host           host.Host
+	dht            *dht.IpfsDHT
+	store          *store.Store
+	allowed        map[peer.ID]bool
+	allowedString  map[string]bool
+	known          []peer.AddrInfo
+	handler        *http.Client
+	secureHandlers map[string]*http.Client
+	transport      *http.Transport
+	log            *slog.Logger
+	ctx            context.Context
+	cancel         context.CancelFunc
+	slots          chan struct{}
+	announce       chan struct{}
+	wg             sync.WaitGroup
+	closeOnce      sync.Once
+	closeErr       error
+	active         sync.WaitGroup
+	lifecycle      sync.Mutex
+	closing        bool
 }
 
 func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, error) {
@@ -94,8 +95,12 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		allowed[p] = true
 		allowedS[s] = true
 	}
+	clients, err := handlerClients(cfg)
+	if err != nil {
+		return nil, err
+	}
 	for _, svc := range st.Services() {
-		if err = validateService(svc); err != nil {
+		if err = validateEndpoint(svc, clients); err != nil {
 			return nil, fmt.Errorf("persisted service invalid: %w", err)
 		}
 	}
@@ -164,8 +169,8 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		_ = h.Close()
 		return nil, err
 	}
-	tr := &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: cfg.Limits.MaxConcurrent, MaxConnsPerHost: cfg.Limits.MaxConcurrent, MaxIdleConnsPerHost: cfg.Limits.MaxConcurrent, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: time.Duration(cfg.Limits.TimeoutSeconds) * time.Second, MaxResponseHeaderBytes: 16 << 10, DisableCompression: true}
-	n := &Node{cfg: cfg, host: h, dht: kd, store: st, allowed: allowed, allowedString: allowedS, known: known, log: logger, ctx: nctx, cancel: cancel, transport: tr, handler: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, slots: make(chan struct{}, cfg.Limits.MaxConcurrent), announce: make(chan struct{}, 1)}
+	tr := handlerTransport(cfg)
+	n := &Node{cfg: cfg, secureHandlers: clients, host: h, dht: kd, store: st, allowed: allowed, allowedString: allowedS, known: known, log: logger, ctx: nctx, cancel: cancel, transport: tr, handler: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, slots: make(chan struct{}, cfg.Limits.MaxConcurrent), announce: make(chan struct{}, 1)}
 	for _, ai := range known {
 		h.Peerstore().AddAddrs(ai.ID, ai.Addrs, peerstore.PermanentAddrTTL)
 	}
@@ -207,6 +212,9 @@ func (n *Node) Close() error {
 		n.wg.Wait()
 		n.active.Wait()
 		n.transport.CloseIdleConnections()
+		for _, client := range n.secureHandlers {
+			client.CloseIdleConnections()
+		}
 		n.closeErr = errors.Join(n.closeErr, n.store.Close())
 	})
 	return n.closeErr
@@ -224,7 +232,7 @@ func (n *Node) RegisterService(ctx context.Context, s model.Service) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := validateService(s); err != nil {
+	if err := validateEndpoint(s, n.secureHandlers); err != nil {
 		return model.Err("invalid", err.Error())
 	}
 	if err := n.validateACL(s.AllowedPeers); err != nil {
@@ -277,3 +285,7 @@ func (n *Node) startInbound(s network.Stream) bool {
 }
 
 func (n *Node) finishInbound() { n.leave(); n.active.Done() }
+
+func handlerTransport(cfg config.Config) *http.Transport {
+	return &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, MaxIdleConns: cfg.Limits.MaxConcurrent, MaxConnsPerHost: cfg.Limits.MaxConcurrent, MaxIdleConnsPerHost: cfg.Limits.MaxConcurrent, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: time.Duration(cfg.Limits.TimeoutSeconds) * time.Second, MaxResponseHeaderBytes: 16 << 10, DisableCompression: true}
+}

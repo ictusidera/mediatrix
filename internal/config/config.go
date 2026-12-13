@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -29,29 +30,37 @@ const (
 
 // Config contains no public discovery defaults. An empty AllowedPeers list is
 // local-only: the node must reject all inbound and outbound remote peers.
+type HandlerTLS struct {
+	CA   string `json:"ca_file"`
+	Cert string `json:"cert_file"`
+	Key  string `json:"key_file"`
+}
 type Config struct {
-	Discovery        string              `json:"discovery"`
-	ServiceProviders map[string][]string `json:"service_providers"`
-	FileProviders    []string            `json:"file_providers"`
-	Applications     []Application       `json:"applications"`
-	DataDir          string              `json:"data_dir"`
-	APIAddr          string              `json:"api_addr"`
-	Listen           []string            `json:"listen"`
-	Network          string              `json:"network"`
-	AllowedPeers     []string            `json:"allowed_peers"`
-	Bootstrap        []string            `json:"bootstrap"`
-	Relays           []string            `json:"relays"`
-	RelayService     bool                `json:"relay_service"`
-	DHTServer        bool                `json:"dht_server"`
-	Limits           Limits              `json:"limits"`
+	HandlerTLS       map[string]HandlerTLS `json:"handler_tls"`
+	Discovery        string                `json:"discovery"`
+	ServiceProviders map[string][]string   `json:"service_providers"`
+	FileProviders    []string              `json:"file_providers"`
+	Applications     []Application         `json:"applications"`
+	DataDir          string                `json:"data_dir"`
+	APIAddr          string                `json:"api_addr"`
+	Listen           []string              `json:"listen"`
+	Network          string                `json:"network"`
+	AllowedPeers     []string              `json:"allowed_peers"`
+	Bootstrap        []string              `json:"bootstrap"`
+	Relays           []string              `json:"relays"`
+	RelayService     bool                  `json:"relay_service"`
+	DHTServer        bool                  `json:"dht_server"`
+	Limits           Limits                `json:"limits"`
 }
 
 type Application struct {
-	Name      string   `json:"name"`
-	TokenFile string   `json:"token_file"`
-	Services  []string `json:"services"`
-	ReadFiles bool     `json:"read_files"`
-	Upload    bool     `json:"upload"`
+	Methods   map[string][]string `json:"methods"`
+	FileKeys  []string            `json:"file_keys"`
+	Name      string              `json:"name"`
+	TokenFile string              `json:"token_file"`
+	Services  []string            `json:"services"`
+	ReadFiles bool                `json:"read_files"`
+	Upload    bool                `json:"upload"`
 }
 
 type Limits struct {
@@ -121,6 +130,14 @@ func Load(path string) (Config, error) {
 			cfg.Applications[i].TokenFile = filepath.Join(filepath.Dir(path), a.TokenFile)
 		}
 	}
+	for name, t := range cfg.HandlerTLS {
+		for _, file := range []*string{&t.CA, &t.Cert, &t.Key} {
+			if *file != "" && !filepath.IsAbs(*file) {
+				*file = filepath.Join(filepath.Dir(path), *file)
+			}
+		}
+		cfg.HandlerTLS[name] = t
+	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -130,6 +147,14 @@ func Load(path string) (Config, error) {
 var networkPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 
 func (c Config) Validate() error {
+	if len(c.HandlerTLS) > 128 {
+		return errors.New("too many handler TLS policies")
+	}
+	for name, t := range c.HandlerTLS {
+		if model.ValidateService(name) != nil || t.CA == "" || t.Cert == "" || t.Key == "" {
+			return errors.New("invalid handler TLS policy")
+		}
+	}
 	if len(c.Applications) > 128 {
 		return errors.New("too many applications")
 	}
@@ -139,6 +164,27 @@ func (c Config) Validate() error {
 			return errors.New("invalid application name, token_file or service list")
 		}
 		seen[a.Name] = true
+		if len(a.Methods) > 128 || len(a.FileKeys) > 1024 {
+			return errors.New("application policy too large")
+		}
+		for name, methods := range a.Methods {
+			if model.ValidateService(name) != nil || len(methods) == 0 || len(methods) > 128 || slices.Contains(a.Services, name) {
+				return errors.New("invalid or overlapping application service/method grants")
+			}
+			for _, method := range methods {
+				if len(method) == 0 || len(method) > 128 || strings.ContainsAny(method, "\r\n\x00") {
+					return errors.New("invalid method grant")
+				}
+			}
+		}
+		if a.ReadFiles && len(a.FileKeys) > 0 {
+			return errors.New("use either read_files or file_keys")
+		}
+		for _, key := range a.FileKeys {
+			if _, e := model.FileDigest(key); e != nil {
+				return e
+			}
+		}
 		for _, name := range a.Services {
 			if err := model.ValidateService(name); err != nil {
 				return err

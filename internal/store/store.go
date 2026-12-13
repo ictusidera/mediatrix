@@ -753,7 +753,7 @@ func validateService(service model.Service) error {
 		return err
 	}
 	u, err := url.Parse(service.URL)
-	if err != nil || (u.Scheme != "http") || u.Host == "" || u.Opaque != "" {
+	if err != nil || (u.Scheme != "http" && (u.Scheme != "https" || u.Port() == "")) || u.Host == "" || u.Opaque != "" {
 		return errors.New("service URL must be an absolute HTTP URL")
 	}
 	ip := net.ParseIP(u.Hostname())

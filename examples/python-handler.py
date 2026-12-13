@@ -6,6 +6,8 @@ methods: echo (any JSON params) and add (a JSON array of numbers).
 """
 import argparse
 import json
+import sqlite3
+from operations import operate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MAX_BODY = 1 << 20
@@ -32,7 +34,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("missing authenticated caller_peer")
             method = request.get("method")
             params = request.get("params")
-            if method == "echo":
+            if method in ("increment", "lookup") and self.server.database:
+                response = operate(self.server.database, request["caller_peer"], method, params)
+            elif method == "echo":
                 response = {"result": {"params": params, "caller_peer": request["caller_peer"]}}
             elif method == "add" and isinstance(params, list) and all(
                 type(value) in (int, float) for value in params
@@ -40,6 +44,9 @@ class Handler(BaseHTTPRequestHandler):
                 response = {"result": sum(params)}
             else:
                 response = {"error": {"code": "invalid_method", "message": "use echo, or add with a numeric array"}}
+        except sqlite3.Error:
+            self.send_error(503)
+            return
         except (ValueError, TypeError, json.JSONDecodeError):
             response = {"error": {"code": "invalid", "message": "invalid handler request"}}
         try:
@@ -60,8 +67,10 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--database", help="enable increment and lookup with this private SQLite file")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.database = args.database
     print(f"http://127.0.0.1:{server.server_port}/rpc", flush=True)
     try:
         server.serve_forever()

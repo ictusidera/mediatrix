@@ -96,7 +96,7 @@ def verify(root, stack):
     a.start(stack)
     b.config["bootstrap"] = a.info["addrs"]
     b.start(stack)
-    handler = subprocess.Popen([sys.executable, HANDLER], stdout=subprocess.PIPE, text=True)
+    handler = subprocess.Popen([sys.executable, HANDLER, "--database", root / "operations.db"], stdout=subprocess.PIPE, text=True)
     stack.callback(stop, handler)
     url = handler.stdout.readline().strip()
     a.api("PUT", "/services", {"name": "service:demo", "url": url,
@@ -106,6 +106,9 @@ def verify(root, stack):
     rpc = {"service": "service:demo", "method": "add", "params": [20, 22],
            "request_id": "test-1"}
     assert b.api("POST", "/call", rpc, b.app)["result"] == 42
+    update = dict(rpc, method="increment", params={"operation": "order-1", "amount": 4},
+                  request_id="update-1")
+    assert b.api("POST", "/call", update, b.app)["result"] == 4
     payload = os.urandom(128 * 1024)
     key = "file:sha256:" + hashlib.sha256(payload).hexdigest()
     assert a.api("POST", "/files", payload, expected=201)["key"] == key
@@ -113,16 +116,34 @@ def verify(root, stack):
     a.api("PUT", "/files/access", {"key": key, "allowed_peers": [bid]}, expected=204)
     stop(b.proc)
     stop(a.proc)
+    for node in (a, b):
+        subprocess.run([DAEMON, "--config", node.root / "node.json", "--check"], check=True, timeout=20)
     a.start(stack)
     b.config["bootstrap"] = a.info["addrs"]
     b.start(stack)
     assert a.info["peer_id"] == aid and b.info["peer_id"] == bid
     assert b.api("POST", "/call", rpc, b.app, 409)["error"]["outcome_unknown"]
+    lookup = dict(rpc, method="lookup", params={"operation": "order-1"}, request_id="lookup-1")
+    assert b.api("POST", "/call", lookup, b.app)["result"] == 4
+    # Simulate a second dispatch with the same business ID.
+    assert b.api("POST", "/call", dict(update, request_id="repeat"), b.app)["result"] == 4
+    update["params"]["amount"] = 5
+    conflict = b.api("POST", "/call", dict(update, request_id="changed"), b.app)
+    assert conflict["error"]["code"] == "operation_conflict"
     rpc["request_id"] = "test-2"
     assert b.api("POST", "/call", rpc, b.app)["result"] == 42
     b.api("POST", "/fetch", {"key": key}, b.app)
     assert b.api("GET", "/files/" + key.split(":")[-1], token=b.app) == payload
-    print("PASS  RPC, file integrity, authorization, crash recovery and duplicate rejection")
+    stop(a.proc)
+    assert b.api("POST", "/call", rpc, b.app, 409)["error"]["outcome_unknown"]
+    stop(b.proc)
+    data = b.root / "data"
+    journal = data / "requests.db"
+    journal.rename(data / "saved.db")
+    failed = subprocess.run([DAEMON, "--config", b.root / "node.json"], timeout=10,
+                            env=dict(os.environ, MEDIATRIX_API_TOKEN=b.admin), capture_output=True)
+    assert failed.returncode != 0 and b"incomplete store" in failed.stderr and not journal.exists()
+    print("PASS  RPC, verified transfer, authorization, recovery, offline conflict and durable lookup")
 
 
 if __name__ == "__main__":

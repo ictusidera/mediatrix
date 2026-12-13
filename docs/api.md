@@ -129,6 +129,20 @@ application error 応答:
 `result` と `error` はどちらか一方です。handler の application error と API/transport error
 は同じものではありません。RPC のノード間通信は `/mediatrix/rpc/3.0.0` 専用です。両端を同時に更新してください。旧版への自動再送はしません。ハンドラーの HTTP 非 200 は 502、期限超過は応答可能なら 504 です。後者は非2xxと下記 error envelope になります。
 
+### 更新結果を照会する実装例
+
+`python3 examples/python-handler.py --database /専用領域/operations.db` は SQLite を利用した単一提供元の例です。信頼するローカル環境に限定し、専用の非公開ディレクトリを使います。以下の JSON は順番に `POST /v1/call` に渡します。
+
+```json
+{"service":"service:demo","method":"increment","params":{"operation":"order-1","amount":4},"request_id":"send-1"}
+```
+
+```json
+{"service":"service:demo","method":"lookup","params":{"operation":"order-1"},"request_id":"query-1"}
+```
+
+送信前に業務操作 ID と依頼 ID を保持します。結果不明の場合は元の業務操作 ID を新しい照会リクエストに入れます。例では呼び出し元 Peer ID と業務操作 ID の組でカウンター更新と結果を同時確定します。二度目の同額更新は元の結果を返し、異なる額なら拒否します。照会結果が unknown でも元の依頼が進行中の場合があります。アプリ間の主体分離、複数提供元の共通台帳、履歴削除、外部 API との原子性はこのサンプルの対象外です。
+
 ### File upload、ACL、fetch、download
 
 `POST /v1/files` + `Content-Type: application/octet-stream` + raw bytes → 201:

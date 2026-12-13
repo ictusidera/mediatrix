@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/ictusidera/mediatrix/internal/bundle"
 	"github.com/ictusidera/mediatrix/internal/config"
 	"github.com/ictusidera/mediatrix/internal/platform"
 	"github.com/ictusidera/mediatrix/internal/store"
@@ -63,6 +64,27 @@ func Maintenance(ctx context.Context, c config.Config, mode string) (_ peer.ID, 
 	}
 	if err = s.BindIdentity(id.String(), mode != "check"); err != nil {
 		return "", err
+	}
+	if mode == "check" {
+		t, e := openTransfers(c, true)
+		if e != nil {
+			return "", e
+		}
+		n := Node{transfers: t}
+		for id, r := range t.jobs {
+			if r.Job.Direction != "received" || r.Job.Status != "completed" {
+				continue
+			}
+			for i := range r.Job.Files {
+				f, _, e := n.TransferFile(ctx, bundle.Access{Operator: true}, id, i)
+				if e != nil {
+					return "", fmt.Errorf("checking transfer %s file %d: %w", id, i, e)
+				}
+				if e = f.Close(); e != nil {
+					return "", e
+				}
+			}
+		}
 	}
 	if mode != "check" {
 		err = platform.SyncDirectory(c.DataDir)

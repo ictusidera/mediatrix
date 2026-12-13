@@ -5,6 +5,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import tempfile
 import time
@@ -22,7 +23,7 @@ def wait(node, job):
     return job
 
 
-def run(root, stack, count, size, data):
+def run(root, stack, count, size, data, samples):
     a, b = Node(root, "source"), Node(root, "inbox")
     for node in (a, b):
         node.start(stack)
@@ -33,10 +34,27 @@ def run(root, stack, count, size, data):
     source = a.root / "outbox"
     source.mkdir()
     files, expected = [], []
+    if samples:
+        if not samples.is_dir():
+            raise ValueError("samples must be a directory")
+        paths = sorted(p for p in samples.iterdir() if not p.is_symlink() and p.is_file())[:count]
+        if not paths:
+            raise ValueError("no regular sample files")
+        count = len(paths)
+    total = 0
     for i in range(count):
         filename = f"資料-{i}.bin"
-        block = os.urandom(size) if data == "random" else (os.urandom(4096) * (size // 4096))
-        (source / filename).write_bytes(block)
+        if samples:
+            if paths[i].stat().st_size > 64 << 20:
+                raise ValueError("sample exceeds 64 MiB")
+            shutil.copyfile(paths[i], source / filename)
+            block = (source / filename).read_bytes()
+        else:
+            block = os.urandom(size) if data == "random" else (os.urandom(4096) * (size // 4096))
+            (source / filename).write_bytes(block)
+        total += len(block)
+        if total > 1 << 30:
+            raise ValueError("comparison requires at most 1024 MiB total")
         expected.append(hashlib.sha256(block).hexdigest())
         files.append({"id": str(i), "path": filename})
     a.config.update(allowed_peers=[bid], transfer_routes={dest: {"peer": bid, "root": "outbox"}})
@@ -50,7 +68,8 @@ def run(root, stack, count, size, data):
     b.start(stack)
     a.config["bootstrap"] = b.info["addrs"]
     a.start(stack)
-    print(f"{count} x {size} bytes, {data}, same-host TCP")
+    print(f"{count} files, {total} bytes, {len(set(expected))} unique, "
+          f"{'samples' if samples else data}, same-host TCP")
     begin = time.perf_counter()
     keys = []
     for f in files:
@@ -74,7 +93,7 @@ def run(root, stack, count, size, data):
         print(f"{fmt:11} total={elapsed:.3f}s  archive={job['archive_bytes']} bytes")
         path = "/transfers/" + job["transfer_id"]
         assert b.api("GET", path, token=b.app)["files"] == job["files"]
-        assert len(job["files"]) == count and job["bytes"] == count * size
+        assert len(job["files"]) == count and job["bytes"] == total
         for i, (entry, digest) in enumerate(zip(job["files"], expected)):
             assert entry["sha256"] == digest and entry["id"] == str(i)
             body = b.api("GET", f"{path}/files/{i}", token=b.app)
@@ -110,8 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=8)
     parser.add_argument("--mib", type=int, default=1)
     parser.add_argument("--data", choices=["random", "repeated"], default="random")
+    parser.add_argument("--samples", type=Path, help="copy up to --count regular files from this folder")
     args = parser.parse_args()
-    if not (1 <= args.count <= 4095 and 1 <= args.mib <= 64 and args.count * args.mib <= 1024):
+    if not (1 <= args.count <= 4095 and 1 <= args.mib <= 64 and (args.samples or args.count * args.mib <= 1024)):
         parser.error("comparison requires 1..64 MiB/file and up to 1024 MiB total")
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as resources:
-        run(Path(tmp), resources, args.count, args.mib << 20, args.data)
+        run(Path(tmp), resources, args.count, args.mib << 20, args.data, args.samples)

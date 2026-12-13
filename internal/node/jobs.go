@@ -48,18 +48,27 @@ type transferState struct {
 }
 
 func (t *transferState) path(id string) string { return filepath.Join(t.dir, id) }
-func openTransfers(c config.Config) (*transferState, error) {
+func openTransfers(c config.Config, inspect bool) (*transferState, error) {
 	t := &transferState{dir: filepath.Join(c.DataDir, "transfers"), jobs: make(map[string]jobRecord)}
-	if len(c.TransferRoutes) == 0 && len(c.Inboxes) == 0 {
+	if inspect {
+		if _, err := os.Lstat(t.dir); os.IsNotExist(err) {
+			return t, nil
+		}
+	} else if len(c.TransferRoutes) == 0 && len(c.Inboxes) == 0 {
 		return t, nil
 	}
-	if err := os.Mkdir(t.dir, 0700); err != nil && !os.IsExist(err) {
-		return nil, err
+	if !inspect {
+		if err := os.Mkdir(t.dir, 0700); err != nil && !os.IsExist(err) {
+			return nil, err
+		}
 	}
 	if fi, err := os.Lstat(t.dir); err != nil || !fi.IsDir() {
 		return nil, errors.New("invalid transfers directory")
 	}
 	for _, route := range c.TransferRoutes {
+		if inspect {
+			break
+		}
 		info, err := os.Lstat(route.Root)
 		if err != nil || !info.IsDir() {
 			return nil, errors.New("invalid transfer source directory")
@@ -93,6 +102,9 @@ func openTransfers(c config.Config) (*transferState, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		if strings.HasPrefix(name, ".stage-") {
+			if inspect {
+				continue
+			}
 			if err := os.RemoveAll(t.path(name)); err != nil {
 				return nil, err
 			}
@@ -107,7 +119,6 @@ func openTransfers(c config.Config) (*transferState, error) {
 			if name != id {
 				return nil, errors.New("invalid inbox directory")
 			}
-			rec.Job.Direction = "received"
 			if err := readRecord(filepath.Join(t.path(name), "receipt.json"), &rec.Job); err != nil {
 				return nil, err
 			}
@@ -115,8 +126,10 @@ func openTransfers(c config.Config) (*transferState, error) {
 				return nil, errors.New("invalid transfer receipt")
 			}
 			if rec.Job.Status == "acknowledged" {
-				if err := t.cleanup(rec.Job); err != nil {
-					return nil, err
+				if !inspect {
+					if err := t.cleanup(rec.Job); err != nil {
+						return nil, err
+					}
 				}
 			} else {
 				for i, entry := range rec.Job.Files {
@@ -134,7 +147,9 @@ func openTransfers(c config.Config) (*transferState, error) {
 			if err := readRecord(t.path(name), &rec); err != nil {
 				return nil, err
 			}
-			if rec.Job.Direction != "sent" {
+			if rec.Job.Direction != "sent" || len(rec.Request.Files) == 0 || len(rec.Request.Files) > bundle.MaxFiles ||
+ rec.Request.Destination != rec.Job.Destination || rec.Request.Format != rec.Job.Format || !bundle.ValidFormat(rec.Job.Format) ||
+ rec.Job.ArchiveSHA256 != "" && !rec.Job.Manifest.Valid(1<<30, 1<<40) {
 				return nil, errors.New("invalid outbound job")
 			}
 			switch rec.Job.Status {

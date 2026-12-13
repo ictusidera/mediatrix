@@ -28,8 +28,6 @@ const (
 	maxConfigBytes       = 1 << 20
 )
 
-// Config contains no public discovery defaults. An empty AllowedPeers list is
-// local-only: the node must reject all inbound and outbound remote peers.
 type HandlerTLS struct {
 	CA   string `json:"ca_file"`
 	Cert string `json:"cert_file"`
@@ -39,6 +37,8 @@ type TransferRoute struct {
 	Root string `json:"root"`
 	Peer string `json:"peer"`
 }
+
+// An empty AllowedPeers list makes the node local-only.
 type Config struct {
 	TransferRoutes   map[string]TransferRoute `json:"transfer_routes"`
 	Inboxes          map[string][]string      `json:"inboxes"`

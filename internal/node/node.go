@@ -103,7 +103,7 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		allowed[p] = true
 		allowedS[s] = true
 	}
-	transfers, err := openTransfers(cfg)
+	transfers, err := openTransfers(cfg, false)
 	if err != nil {
 		return nil, err
 	}

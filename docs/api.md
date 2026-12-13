@@ -6,6 +6,8 @@ HTTP の送信先は numeric loopback IP と明示 port のみです。
 全 endpoint は `Authorization: Bearer <token>` が必須です。`Origin` header を持つ
 browser request は拒否します。token は query、JSON、command-line 引数へ入れません。
 
+[複数ファイルの転送 API](transfers.md) では同じ認証方式で /v1/transfers を使います。
+
 ## 起動と認証
 
 ```sh

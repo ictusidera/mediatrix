@@ -1,5 +1,18 @@
 # 検証記録
 
+## 0.5 開発版
+
+[3371e06 の CI](https://github.com/ictusidera/mediatrix/actions/runs/49108758286) は Windows と Ubuntu で成功しました。Go テストと静的探索専用版の Python 一括転送試験が含まれます。進行中の変更は [ブランチの CI](https://github.com/ictusidera/mediatrix/actions/workflows/ci.yml?query=branch%3Arebuild%2Fdaemon-v2) を参照してください。
+
+Linux amd64、Go 1.26.12、nodht 版、同一ホスト上の TCP、64 ファイル × 2 MiB の合計 128 MiB を各 3 回計測しました。[比較スクリプト](../examples/transfer.py) の random と repeated を使った中央値です。
+
+| 内容 | 個別の全工程 | 個別 fetch のみ | tar | tar.zst |
+| --- | ---: | ---: | ---: | ---: |
+| ランダム | 1.655 秒 | 0.727 秒 | 1.326 秒 | 0.763 秒 |
+| 各ファイル内で 4 KiB のランダム列を繰り返す | 1.531 秒 | 0.850 秒 | 1.221 秒 | 0.611 秒 |
+
+tar は両方 134,251,520 バイト。tar.zst はランダムの場合 134,257,677 バイト、繰り返しの場合は中央値 293,957 バイトでした。個別の全工程はローカル HTTP アップロードとファイルごとの認可変更も含み、一括は送信側ディレクトリから直接読みます。圧縮効果だけを測った値ではありません。計測順は固定でキャッシュの影響があります。実回線や実際の業務データに対する性能は未検証です。
+
 ## 0.4 開発版
 
 [2026-12-13 の CI（d59e25c）](https://github.com/ictusidera/mediatrix/actions/runs/49096976017) は Ubuntu と Windows の両方で成功しました。以降の変更については [最新の実行](https://github.com/ictusidera/mediatrix/actions/workflows/ci.yml?query=branch%3Arebuild%2Fdaemon-v2) を参照してください。

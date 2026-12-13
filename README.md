@@ -6,6 +6,10 @@
 
 初回は `--init` が必要です。旧版 faf9f74 は停止・バックアップ後に `--migrate` を実行します。詳細は [Windows と Linux の導入手順](docs/install.md) と [設計判断・実装計画・合格条件](docs/design.md) を参照してください。
 
+## 複数ファイルをまとめて送る
+
+0.5 開発版は [一括転送 API と比較試験](docs/transfers.md) に対応しました。送信側の専用ディレクトリから無圧縮 tar または高速 tar.zst で送信し、受信側が全件を検証・展開してからアプリに公開します。旧 0.4 版のデータ形式はそのまま利用できます。転送を行う両端を更新してください。
+
 ## ビルドと試験
 
 Go 1.26 系の最新セキュリティ修正版を使用してください。検証に使用した版は 1.26.12 です。
@@ -18,6 +22,7 @@ go build -o mediatrix ./cmd/mediatrix
 go test -race ./...
 go vet ./...
 python3 examples/verify.py ./mediatrixd
+python3 examples/transfer.py ./mediatrixd
 bash examples/smoke-two-nodes.sh
 ```
 

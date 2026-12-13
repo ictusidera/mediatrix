@@ -141,4 +141,16 @@ func TestTransferFailureAndRetry(t *testing.T) {
 	if len(bn.Transfers(admin)) != 1 {
 		t.Fatal("published broken bundle")
 	}
+	bn.Close()
+	if _, err := Maintenance(t.Context(), b, "check"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(b.DataDir, "transfers", done.TransferID, bundle.Name(0))
+	if err := os.WriteFile(path, []byte("wrong"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Maintenance(t.Context(), b, "check"); err == nil {
+		t.Fatal("missed corrupt inbox")
+	}
+
 }

@@ -34,6 +34,7 @@ go.work.sum
 # Local daemon secrets/state and build outputs
 /mediatrix
 /mediatrixd
+/mediatrixd-static
 /bin/
 /dist/
 mediatrix-data/

@@ -12,6 +12,8 @@ Go 1.26 系の最新セキュリティ修正版を使用してください。検
 
 ```sh
 go build -o mediatrixd ./cmd/mediatrixd
+# 静的探索専用版（Kad-DHT を含めない場合）
+go build -tags nodht -o mediatrixd-static ./cmd/mediatrixd
 go build -o mediatrix ./cmd/mediatrix
 go test -race ./...
 go vet ./...

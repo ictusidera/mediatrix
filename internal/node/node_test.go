@@ -34,7 +34,7 @@ func testConfig(t *testing.T) (config.Config, peer.ID) {
 	c.Network = "test-net"
 	c.Listen = []string{"/ip4/127.0.0.1/tcp/0"}
 	c.Limits.TimeoutSeconds = 3
-	c.DHTServer = true
+	c.Discovery = "static"
 	c.Limits.MaxFileBytes = 1024 * 1024
 	c.Limits.MaxStoreBytes = 4 * 1024 * 1024
 	id, err := Maintenance(t.Context(), c, "init")
@@ -64,6 +64,8 @@ func pair(t *testing.T) (*Node, *Node) {
 	b.AllowedPeers = []string{aid.String()}
 	an := startNode(t, a)
 	b.Bootstrap = an.Info().Addrs
+	b.ServiceProviders = map[string][]string{"service:echo": {aid.String()}}
+	b.FileProviders = []string{aid.String()}
 	bn := startNode(t, b)
 	return an, bn
 }
@@ -350,6 +352,8 @@ func TestQUICRPC(t *testing.T) {
 	b.AllowedPeers = []string{aid.String()}
 	an := startNode(t, a)
 	b.Bootstrap = an.Info().Addrs
+	b.ServiceProviders = map[string][]string{"service:echo": {aid.String()}}
+	b.FileProviders = []string{aid.String()}
 	bn := startNode(t, b)
 	srv := echoServer(t)
 	register(t, an, srv.URL, []string{bid.String()})
@@ -361,54 +365,6 @@ func TestQUICRPC(t *testing.T) {
 		if !strings.Contains(c.RemoteMultiaddr().String(), "quic-v1") {
 			t.Fatal("not a QUIC connection")
 		}
-	}
-}
-
-func TestDHTDiscoveryThroughManagedRouter(t *testing.T) {
-	a, aid := testConfig(t)
-	b, bid := testConfig(t)
-	r, rid := testConfig(t)
-	a.AllowedPeers = []string{bid.String(), rid.String()}
-	b.AllowedPeers = []string{aid.String(), rid.String()}
-	r.AllowedPeers = []string{aid.String(), bid.String()}
-	router := startNode(t, r)
-	a.Bootstrap = router.Info().Addrs
-	b.Bootstrap = router.Info().Addrs
-	an := startNode(t, a)
-	bn := startNode(t, b)
-	srv := echoServer(t)
-	register(t, an, srv.URL, []string{bid.String()})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	for an.dht.RoutingTable().Size() == 0 || bn.dht.RoutingTable().Size() == 0 {
-		select {
-		case <-ctx.Done():
-			t.Fatal("DHT routing never ready")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	if e := an.dht.Provide(ctx, an.keyCID("service:echo"), true); e != nil {
-		t.Fatal(e)
-	}
-	// Provide sends an asynchronous message. Wait for the router (not the
-	// caller) to receive it before exercising lookup and a single RPC.
-	for {
-		records, err := router.dht.ProviderStore().GetProviders(ctx, an.keyCID("service:echo").Hash())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(records) > 0 && records[0].ID == aid {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("router never received advertisement")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-	resp, e := bn.Call(ctx, call())
-	if e != nil || resp.Error != nil {
-		t.Fatalf("DHT call failed: %+v %v", resp, e)
 	}
 }
 
@@ -431,6 +387,8 @@ func TestExplicitManagedRelay(t *testing.T) {
 	}
 	relayAddr := ma.StringCast(router.Info().Addrs[0] + "/p2p-circuit/p2p/" + aid.String())
 	b.Bootstrap = []string{relayAddr.String()}
+	b.ServiceProviders = map[string][]string{"service:echo": {aid.String()}}
+	b.FileProviders = []string{aid.String()}
 	bn := startNode(t, b)
 	srv := echoServer(t)
 	register(t, an, srv.URL, []string{bid.String()})

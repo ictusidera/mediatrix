@@ -19,12 +19,15 @@ jobs:
           cache: true
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - run: go test -tags nodht -count=1 ./...
+      - run: go build -tags nodht -o ./bin/mediatrixd-static.exe ./cmd/mediatrixd
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: go build ./cmd/mediatrix ./cmd/mediatrixd
       - run: go build -o ./bin/mediatrixd.exe ./cmd/mediatrixd
       - run: python examples/verify.py ./bin/mediatrixd.exe
+      - run: python examples/verify.py ./bin/mediatrixd-static.exe
       - name: Race tests (Linux)
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...

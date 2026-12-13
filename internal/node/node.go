@@ -15,8 +15,8 @@ import (
 	"github.com/ictusidera/mediatrix/internal/config"
 	"github.com/ictusidera/mediatrix/internal/model"
 	"github.com/ictusidera/mediatrix/internal/store"
+	"github.com/ipfs/go-cid"
 	libp2p "github.com/libp2p/go-libp2p"
-	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -36,10 +36,17 @@ const (
 	probeProtocol protocol.ID = "/mediatrix/probe/2.0.0"
 )
 
+type routing interface {
+	Bootstrap(context.Context) error
+	Provide(context.Context, cid.Cid, bool) error
+	FindProvidersAsync(context.Context, cid.Cid, int) <-chan peer.AddrInfo
+	Close() error
+}
+
 type Node struct {
 	cfg            config.Config
 	host           host.Host
-	dht            *dht.IpfsDHT
+	dht            routing
 	store          *store.Store
 	allowed        map[peer.ID]bool
 	allowedString  map[string]bool
@@ -147,13 +154,9 @@ func New(ctx context.Context, cfg config.Config, logger *slog.Logger) (*Node, er
 		return nil, err
 	}
 	nctx, cancel := context.WithCancel(ctx)
-	var kd *dht.IpfsDHT
+	var kd routing
 	if cfg.Discovery != "static" {
-		mode := dht.ModeClient
-		if cfg.DHTServer {
-			mode = dht.ModeServer
-		}
-		kd, err = dht.New(nctx, h, dht.Mode(mode), dht.ProtocolPrefix(protocol.ID("/mediatrix/"+cfg.Network)), dht.DisableValues(), dht.ProviderStore(newProviderStore(allowed, h.ID())), dht.QueryFilter(func(_ any, ai peer.AddrInfo) bool { return allowed[ai.ID] }), dht.RoutingTableFilter(func(_ any, p peer.ID) bool { return allowed[p] }))
+		kd, err = newDHT(nctx, h, cfg, allowed)
 		if err != nil {
 			cancel()
 			_ = h.Close()
